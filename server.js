@@ -23,6 +23,8 @@ let lootTables = null;
 
 const dataDir = path.join(__dirname, 'data');
 const savePath = path.join(dataDir, 'save.json');
+const worldPath = path.join(dataDir, 'world.json');
+const worldSeedPath = path.join(__dirname, 'seed', 'world.json');
 
 app.use((req, res, next) => {
     if (req.path.startsWith('/data') || req.path === '/server.js' || req.path === '/package.json' || req.path === '/Dockerfile') {
@@ -8078,7 +8080,6 @@ wss.on('connection', (ws) => {
     });
 });
 
-const worldPath = path.join(dataDir, 'world.json');
 let worldConfig = null;
 const adminTokens = new Set();
 const LOOT_KINDS = ['junk', 'coins', 'health', 'mana', 'cloth', 'leather', 'ore', 'gem', 'stone', 'herb', 'powder', 'silk', 'recipe', 'armor', 'bag'];
@@ -8949,7 +8950,8 @@ function sanitizeWorld(input) {
         items: sanitizeItems(src.items),
         sheetUrl: cleanSheetUrl(src.sheetUrl),
         grips: sanitizeGrips(src.grips),
-        mobThemes: sanitizeMobThemes(src.mobThemes)
+        mobThemes: sanitizeMobThemes(src.mobThemes),
+        revision: clampNum(src.revision, 0, 0, 1000000)
     };
 }
 
@@ -9125,6 +9127,24 @@ function loadWorldFile() {
     try {
         parsed = JSON.parse(fs.readFileSync(worldPath, 'utf8'));
     } catch { /* first run */ }
+    let seed = null;
+    try {
+        seed = JSON.parse(fs.readFileSync(worldSeedPath, 'utf8'));
+    } catch { /* no bundled world */ }
+    const seedRev = seed && Number(seed.revision) || 0;
+    const haveRev = parsed && Number(parsed.revision) || 0;
+    if (seed && seedRev > haveRev) {
+        if (parsed && typeof parsed.adminPassword === 'string') seed.adminPassword = parsed.adminPassword;
+        if (parsed && typeof parsed.sheetToken === 'string') seed.sheetToken = parsed.sheetToken;
+        if (parsed && typeof parsed.sheetUrl === 'string' && !seed.sheetUrl) seed.sheetUrl = parsed.sheetUrl;
+        parsed = seed;
+        try {
+            fs.mkdirSync(dataDir, { recursive: true });
+            fs.writeFileSync(worldPath, JSON.stringify(parsed));
+        } catch (err) {
+            console.error('World seed install failed', err);
+        }
+    }
     const next = sanitizeWorld(parsed || {});
     if (parsed && typeof parsed.adminPassword === 'string') next.adminPassword = parsed.adminPassword.slice(0, 64);
     if (parsed && typeof parsed.sheetToken === 'string' && /^[a-f0-9]{32}$/.test(parsed.sheetToken)) next.sheetToken = parsed.sheetToken;
@@ -9463,6 +9483,7 @@ app.put('/api/setup/config', requireAdmin, (req, res) => {
     const next = sanitizeWorld(req.body || {});
     next.adminPassword = worldConfig.adminPassword || '';
     next.sheetToken = worldConfig.sheetToken || '';
+    next.revision = worldConfig.revision || next.revision || 0;
     applyLoaded(next);
     saveWorldFile();
     for (const player of players.values()) {

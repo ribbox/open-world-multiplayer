@@ -2686,6 +2686,11 @@
                 powderTemplate = fitProp(gltf.scene);
                 refreshGather('sulfur');
             }, undefined, (err) => console.warn('Powder boulder failed', err));
+            let gravelTemplate = null;
+            loader.load('/models/gravel-heap.glb', (gltf) => {
+                gravelTemplate = fitProp(gltf.scene);
+                refreshCorpses();
+            }, undefined, (err) => console.warn('Gravel heap failed', err));
             loader.load('/models/gather-tree.glb', (gltf) => {
                 gatherTreeTemplate = fitProp(gltf.scene);
                 dressChunks();
@@ -12113,6 +12118,34 @@
                 corpseMarkers.delete(id);
             }
 
+            function corpseHeap() {
+                if (!gravelTemplate) {
+                    const body = new THREE.Mesh(
+                        new THREE.CapsuleGeometry(0.35, 0.8, 4, 8),
+                        new THREE.MeshBasicMaterial({ color: 0x9bb4d6, transparent: true, opacity: 0.45 })
+                    );
+                    body.rotation.z = Math.PI / 2;
+                    body.position.y = 0.4;
+                    return body;
+                }
+                const heap = gravelTemplate.clone(true);
+                heap.traverse(obj => { obj.userData.shared = true; });
+                heap.scale.setScalar(1.5);
+                return heap;
+            }
+
+            function refreshCorpses() {
+                if (!gravelTemplate) return;
+                for (const marker of corpseMarkers.values()) {
+                    const label = marker.userData.label;
+                    for (const child of [...marker.children]) {
+                        if (child !== label) marker.remove(child);
+                    }
+                    marker.add(corpseHeap());
+                    if (label) label.position.y = 1.35;
+                }
+            }
+
             function placeCorpse(id, corpse, name, color) {
                 if (!corpse) {
                     removeCorpse(id);
@@ -12121,24 +12154,9 @@
                 let marker = corpseMarkers.get(id);
                 if (!marker) {
                     marker = new THREE.Group();
-                    if (playerTemplate) {
-                        const model = cloneSkinned(playerTemplate);
-                        dressGear(model, null);
-                        model.rotation.z = Math.PI / 2;
-                        model.position.y = 0.45;
-                        setGhostLook(model, true);
-                        marker.add(model);
-                    } else {
-                        const body = new THREE.Mesh(
-                            new THREE.CapsuleGeometry(0.35, 0.8, 4, 8),
-                            new THREE.MeshBasicMaterial({ color: 0x9bb4d6, transparent: true, opacity: 0.45 })
-                        );
-                        body.rotation.z = Math.PI / 2;
-                        body.position.y = 0.4;
-                        marker.add(body);
-                    }
+                    marker.add(corpseHeap());
                     const label = makeNameSprite((name || 'Body') + ' — body', color || '#c5d8f2');
-                    label.position.y = 1.1;
+                    label.position.y = gravelTemplate ? 1.35 : 1.1;
                     label.visible = true;
                     marker.add(label);
                     marker.userData.label = label;

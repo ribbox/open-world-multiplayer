@@ -110,10 +110,10 @@ State is where that graphic stands. **Done** is the model the game should keep. 
 | models/mine-rock.glb | Mining rock | Done | Done |
 | models/heather-shrub.glb | Herb node | https://threejsassets.com/assets/heather-shrub | Done |
 | models/rsa-desert-boulder.glb | Powder node | https://threejsassets.com/assets/rsa-desert-boulder | Done. Sulfur. About 50 cm across. |
+| models/gravel-heap.glb | Player body | https://threejsassets.com/assets/gravel-heap | Done. The marker on a dead player's corpse. |
 | Water surface | River, lake, sea | | Drawn in code. |
 | Cliff tint | World-edge hills | | Drawn in code. |
 | Name plate | Named character | | Drawn in code. |
 | Ghost tint | Dead player | | Drawn in code. |
-| Corpse marker | Player body | | Drawn in code. |
 
 Not used, so do not wire these again: `models/boar.glb`, `models/wolf.glb`, `models/spider.glb`, `models/shop.glb`, `models/quest.glb`, `models/low-poly-person.glb`, `models/cat-person_untextured.glb`, `models/ogre_lowpoly.glb`.
