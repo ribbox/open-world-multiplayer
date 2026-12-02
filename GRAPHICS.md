@@ -101,14 +101,15 @@ State is where that graphic stands. **Done** is the model the game should keep. 
 | models/inn.glb | Inn | Done | Done |
 | models/cabin.glb | Cabin | Done | Done |
 | models/chest.glb | Loot chest | Done | Done |
-| models/terrain-grass.glb | Grass | Done | Done |
+| models/terrain-grass.glb | Grass ground | Done | Done |
+| models/tall-grass.glb | Plains grass | https://threejsassets.com/assets/tall-grass | Done. Replaces the flat blades. |
 | models/terrain-sand.glb | Sand | Done | Done |
 | models/tree.glb | Scenery tree | Done | Done |
 | models/gather-tree.glb | Gatherable tree | Done | Done |
 | models/rock.glb | Scenery rock | Done | Done |
 | models/mine-rock.glb | Mining rock | Done | Done |
-| Herb plant | Herb node | | Drawn in code. |
-| Sulfur crystal | Sulfur node | | Drawn in code. |
+| models/heather-shrub.glb | Herb node | https://threejsassets.com/assets/heather-shrub | Done |
+| models/rsa-desert-boulder.glb | Powder node | https://threejsassets.com/assets/rsa-desert-boulder | Done. Sulfur. About 50 cm across. |
 | Water surface | River, lake, sea | | Drawn in code. |
 | Cliff tint | World-edge hills | | Drawn in code. |
 | Name plate | Named character | | Drawn in code. |

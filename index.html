@@ -2667,10 +2667,25 @@
                 dressChunks();
             }, undefined, (err) => console.warn('Tree model failed', err));
             let mangroveTemplate = null;
+            let tallGrassTemplate = null;
+            let heatherTemplate = null;
+            let powderTemplate = null;
             loader.load('/models/mangrove-cluster.glb', (gltf) => {
                 mangroveTemplate = fitProp(gltf.scene);
                 refreshSwampTrees();
             }, undefined, (err) => console.warn('Mangrove cluster failed', err));
+            loader.load('/models/tall-grass.glb', (gltf) => {
+                tallGrassTemplate = fitProp(gltf.scene);
+                dressChunks();
+            }, undefined, (err) => console.warn('Tall grass failed', err));
+            loader.load('/models/heather-shrub.glb', (gltf) => {
+                heatherTemplate = fitProp(gltf.scene);
+                refreshGather('herb');
+            }, undefined, (err) => console.warn('Heather shrub failed', err));
+            loader.load('/models/rsa-desert-boulder.glb', (gltf) => {
+                powderTemplate = fitProp(gltf.scene);
+                refreshGather('sulfur');
+            }, undefined, (err) => console.warn('Powder boulder failed', err));
             loader.load('/models/gather-tree.glb', (gltf) => {
                 gatherTreeTemplate = fitProp(gltf.scene);
                 dressChunks();
@@ -5969,31 +5984,15 @@
                         group.add(tree);
                         meshes.push(tree);
                     } else if (item.type === 'herb') {
-                        const stem = new THREE.Mesh(
-                            new THREE.CylinderGeometry(0.06, 0.08, 0.55, 6),
-                            new THREE.MeshLambertMaterial({ color: 0x2e7d32 })
-                        );
-                        stem.position.set(item.px, terrainHeight(item.x, item.z) + 0.28, item.pz);
-                        const bloom = new THREE.Mesh(
-                            new THREE.SphereGeometry(0.28, 8, 6),
-                            new THREE.MeshLambertMaterial({ color: 0x43a047 })
-                        );
-                        bloom.position.set(item.px, terrainHeight(item.x, item.z) + 0.62, item.pz);
-                        const flower = new THREE.Mesh(
-                            new THREE.SphereGeometry(0.1, 6, 5),
-                            new THREE.MeshLambertMaterial({ color: 0xf1c40f })
-                        );
-                        flower.position.set(item.px, terrainHeight(item.x, item.z) + 0.82, item.pz);
-                        group.add(stem, bloom, flower);
-                        meshes.push(stem, bloom, flower);
+                        if (!heatherTemplate) continue;
+                        const shrub = placeProp(heatherTemplate, item, 0.9);
+                        group.add(shrub);
+                        meshes.push(shrub);
                     } else if (item.type === 'sulfur') {
-                        const crystal = new THREE.Mesh(
-                            new THREE.ConeGeometry(0.22, 0.7, 5),
-                            new THREE.MeshLambertMaterial({ color: 0xf4d03f })
-                        );
-                        crystal.position.set(item.px, terrainHeight(item.x, item.z) + 0.35, item.pz);
-                        group.add(crystal);
-                        meshes.push(crystal);
+                        if (!powderTemplate) continue;
+                        const rock = placeProp(powderTemplate, item, 0.5);
+                        group.add(rock);
+                        meshes.push(rock);
                     } else if (item.type === 'boulder' || item.type === 'plain-rock') {
                         if (!rockTemplate) continue;
                         const rockScale = item.authored ? 4 : 1;
@@ -6012,7 +6011,7 @@
                         id: item.id,
                         x: item.x,
                         z: item.z,
-                        r: (item.type === 'tree' || item.type === 'plain-tree' ? 0.5 : item.type === 'herb' ? 0.2 : item.type === 'sulfur' ? 0.4 : item.type === 'boulder' || item.type === 'plain-rock' ? (0.7 + (item.sx || 1) * 0.25) * (item.authored ? 4 : 1) : 0.9) + characterRadius,
+                        r: (item.type === 'tree' || item.type === 'plain-tree' ? 0.5 : item.type === 'herb' ? 0.45 : item.type === 'sulfur' ? 0.35 : item.type === 'boulder' || item.type === 'plain-rock' ? (0.7 + (item.sx || 1) * 0.25) * (item.authored ? 4 : 1) : 0.9) + characterRadius,
                         type: item.type,
                         gather: !scenery && hits > 0,
                         hits,
@@ -6036,6 +6035,27 @@
                         const theme = cachedTheme(collider.x, collider.z);
                         if (!theme || theme.id !== 'swamp') continue;
                         for (const mesh of collider.meshes) data.group.remove(mesh);
+                        const idx = allColliders.indexOf(collider);
+                        if (idx !== -1) allColliders.splice(idx, 1);
+                        colliderById.delete(collider.id);
+                        data.colliders.splice(i, 1);
+                        data.placed.delete(collider.id);
+                    }
+                }
+                dressChunks();
+            }
+
+            function refreshGather(type) {
+                const ready = type === 'herb' ? heatherTemplate : powderTemplate;
+                if (!ready) return;
+                for (const data of loadedChunks.values()) {
+                    if (!data.placed) data.placed = new Set(data.colliders.map(item => item.id));
+                    for (let i = data.colliders.length - 1; i >= 0; i--) {
+                        const collider = data.colliders[i];
+                        if (collider.type !== type) continue;
+                        for (const mesh of collider.meshes || []) {
+                            if (mesh.parent) mesh.parent.remove(mesh);
+                        }
                         const idx = allColliders.indexOf(collider);
                         if (idx !== -1) allColliders.splice(idx, 1);
                         colliderById.delete(collider.id);
@@ -6362,8 +6382,9 @@
             function placeThemeDress(cx, cz, group, colliders, force) {
                 const camps = lastCamps ? lastCamps.length : -1;
                 const treesReady = !!treeTemplate;
+                const grassReady = !!tallGrassTemplate;
                 const duckReady = bayouReady();
-                if (!force && group.userData.themeCamps === camps && group.userData.themeTrees === treesReady && group.userData.themeDuck === duckReady) return;
+                if (!force && group.userData.themeCamps === camps && group.userData.themeTrees === treesReady && group.userData.themeGrass === grassReady && group.userData.themeDuck === duckReady) return;
                 dropThemeColliders(colliders);
                 if (group.userData.themeRoot) group.remove(group.userData.themeRoot);
                 const root = new THREE.Group();
@@ -6389,13 +6410,10 @@
                     addThemeSolid(colliders, 'theme-f-' + cx + '-' + cz + '-' + spot.n, spot.x, spot.z, 0.42);
                 });
                 scatterDuckweed(root, cx, cz);
-                scatter('plains', 8, 300, (spot, y) => {
-                    addBlades(root, kit.tuft, spot.lx, spot.lz, y, spot.n, 4, false);
-                    if (themeRoll(spot.n) > 0.45) {
-                        const bloom = new THREE.Mesh(kit.bloom, kit.flower);
-                        bloom.position.set(spot.lx + 0.2, y + 0.42, spot.lz);
-                        root.add(markTheme(bloom));
-                    }
+                scatter('plains', 8, 300, (spot) => {
+                    if (!tallGrassTemplate) return;
+                    const scale = 0.7 + themeRoll(spot.n) * 0.35;
+                    root.add(placeProp(tallGrassTemplate, { x: spot.x, z: spot.z, px: spot.lx, pz: spot.lz }, scale));
                 });
                 scatter('desert', 5, 400, (spot, y) => {
                     const h = 1.3 + themeRoll(spot.n) * 0.8;
@@ -6462,6 +6480,7 @@
                 });
                 group.userData.themeCamps = camps;
                 group.userData.themeTrees = treesReady;
+                group.userData.themeGrass = grassReady;
                 group.userData.themeDuck = duckReady;
                 sealTheme(root);
             }
