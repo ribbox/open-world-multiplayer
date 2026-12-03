@@ -3076,7 +3076,7 @@ function splitRock(player, count) {
 }
 
 function lootRecipeIds() {
-    return Object.keys(RECIPES).filter(id => RECIPES[id].loot);
+    return Object.keys(RECIPES).filter(id => RECIPES[id].loot && !RECIPES[id].epic);
 }
 
 function statsForRecipe(recipe) {
@@ -4019,6 +4019,19 @@ function craftItem(player, id) {
         if (countKind(player, kind) < qty) return 'Need ' + qty + ' ' + (MATERIAL_NAMES[kind] || kind);
     }
     for (const [kind, qty] of Object.entries(recipe.cost)) takeKind(player, kind, qty);
+    if (recipe.kind === 'bag') {
+        const bag = makeBag(recipe.bag || id);
+        const rest = addToSlots(player, bag);
+        if (rest) {
+            for (const [kind, qty] of Object.entries(recipe.cost)) {
+                addToSlots(player, { kind, name: MATERIAL_NAMES[kind] || kind, qty });
+            }
+            return 'Inventory full';
+        }
+        player.craftNote = grantCraftXp(player, recipe);
+        savePlayer(player);
+        return null;
+    }
     if (recipe.yield) {
         for (const [kind, qty] of Object.entries(recipe.yield)) {
             addToSlots(player, { kind, name: MATERIAL_NAMES[kind] || kind, qty });
@@ -4319,7 +4332,8 @@ const BANK_SLOTS = 24;
 const BAGS = {
     'linen-sack': { name: 'Linen Sack', slots: 4 },
     'traveler-pack': { name: 'Traveler Pack', slots: 6 },
-    'deep-pack': { name: 'Deep Pack', slots: 8 }
+    'deep-pack': { name: 'Deep Pack', slots: 8 },
+    'grand-pack': { name: 'Grand Pack', slots: 10 }
 };
 
 function makeBag(id) {
@@ -4423,6 +4437,7 @@ function addToSlots(player, source) {
             style: source.style || '',
             magic: !!source.magic,
             recipe: source.recipe || '',
+            epic: !!source.epic,
             icon: source.icon ? String(source.icon).slice(0, 32) : '',
             stats: cleanStats(source.stats),
             reqLevel: Math.max(1, Math.round(Number(source.reqLevel) || 1)),
@@ -4434,12 +4449,12 @@ function addToSlots(player, source) {
         qty -= take;
         if (qty <= 0) return null;
     }
-    return { kind: source.kind, name: source.name, qty, amount: source.amount || 0, armor: source.armor || 0, weapon: source.weapon || '', slot: source.slot || '', style: source.style || '', magic: !!source.magic, recipe: source.recipe || '', icon: source.icon ? String(source.icon).slice(0, 32) : '', stats: cleanStats(source.stats), reqLevel: Math.max(1, Math.round(Number(source.reqLevel) || 1)), slots: Math.max(0, Math.round(Number(source.slots) || 0)), bag: source.bag ? String(source.bag).slice(0, 24) : '', worn: !!source.worn, named: !!source.named };
+    return { kind: source.kind, name: source.name, qty, amount: source.amount || 0, armor: source.armor || 0, weapon: source.weapon || '', slot: source.slot || '', style: source.style || '', magic: !!source.magic, recipe: source.recipe || '', epic: !!source.epic, icon: source.icon ? String(source.icon).slice(0, 32) : '', stats: cleanStats(source.stats), reqLevel: Math.max(1, Math.round(Number(source.reqLevel) || 1)), slots: Math.max(0, Math.round(Number(source.slots) || 0)), bag: source.bag ? String(source.bag).slice(0, 24) : '', worn: !!source.worn, named: !!source.named };
 }
 
 function copySlot(slot) {
     if (!slot) return null;
-    return { kind: slot.kind, name: slot.name, qty: slot.qty || 1, amount: slot.amount || 0, armor: slot.armor || 0, weapon: slot.weapon || '', slot: slot.slot || '', style: slot.style || '', magic: !!slot.magic, recipe: slot.recipe || '', icon: slot.icon ? String(slot.icon).slice(0, 32) : '', stats: cleanStats(slot.stats), reqLevel: Math.max(1, Math.round(Number(slot.reqLevel) || 1)), slots: Math.max(0, Math.round(Number(slot.slots) || 0)), bag: slot.bag ? String(slot.bag).slice(0, 24) : '', worn: !!slot.worn, named: !!slot.named };
+    return { kind: slot.kind, name: slot.name, qty: slot.qty || 1, amount: slot.amount || 0, armor: slot.armor || 0, weapon: slot.weapon || '', slot: slot.slot || '', style: slot.style || '', magic: !!slot.magic, recipe: slot.recipe || '', epic: !!slot.epic, icon: slot.icon ? String(slot.icon).slice(0, 32) : '', stats: cleanStats(slot.stats), reqLevel: Math.max(1, Math.round(Number(slot.reqLevel) || 1)), slots: Math.max(0, Math.round(Number(slot.slots) || 0)), bag: slot.bag ? String(slot.bag).slice(0, 24) : '', worn: !!slot.worn, named: !!slot.named };
 }
 
 function absorbWallet(player) {
@@ -4699,7 +4714,6 @@ function makeGear(level, tableId) {
     const lv = Math.max(1, Math.round(level) || 1);
     const amount = gearAmount(lv);
     const focus = gearFocus(tableId);
-    const magic = tableId === 'wisp' || tableId === 'magic';
     const style = focus === 'intellect' ? 'cloth' : (tableId === 'ore' || tableId === 'plate' ? 'plate' : 'leather');
     const slot = GEAR_SLOTS[Math.floor(Math.random() * GEAR_SLOTS.length)];
     const stats = { [focus]: amount };
@@ -4715,7 +4729,7 @@ function makeGear(level, tableId) {
         weapon: '',
         slot,
         style: slot === 'weapon' ? '' : style,
-        magic: magic && focus === 'intellect',
+        magic: false,
         amount: 0,
         stats,
         reqLevel: gearReq(lv)
@@ -4724,17 +4738,18 @@ function makeGear(level, tableId) {
         if (focus === 'intellect') {
             piece.weapon = 'staff';
             piece.name = amount >= 6 ? 'Arcane Staff' : 'Carved Staff';
-            piece.magic = amount >= 6 || magic;
+            piece.magic = false;
         } else {
             const two = Math.random() < 0.45;
             piece.weapon = two ? 'greatsword' : 'sword';
             piece.name = two ? (amount >= 6 ? 'Rune Greatsword' : 'Iron Greatsword') : (amount >= 6 ? 'Rune Blade' : 'Iron Sword');
+            piece.magic = false;
         }
     } else if (slot === 'offhand') {
         if (focus === 'intellect') {
             piece.name = 'Spell Focus';
             piece.style = 'cloth';
-            piece.magic = true;
+            piece.magic = false;
             piece.armor = Math.max(1, armor);
         } else {
             piece.name = amount >= 6 ? 'Tower Shield' : 'Iron Shield';
@@ -4745,7 +4760,7 @@ function makeGear(level, tableId) {
         piece.name = focus === 'intellect' ? 'Gem Pendant' : (style === 'plate' ? 'Iron Pendant' : 'Hide Pendant');
         piece.style = focus === 'intellect' ? 'cloth' : style;
     } else {
-        const prefix = magic && style === 'cloth' ? 'Rune' : (style === 'plate' ? 'Plate' : style === 'leather' ? 'Leather' : 'Cloth');
+        const prefix = style === 'plate' ? 'Plate' : style === 'leather' ? 'Leather' : 'Cloth';
         const part = {
             head: style === 'plate' ? 'Helm' : style === 'leather' ? 'Cap' : 'Hood',
             shoulders: style === 'plate' ? 'Pauldrons' : 'Shoulders',
@@ -4785,6 +4800,12 @@ function rollLoot(level, tableId) {
         if (total > 0 && Math.random() < bagWeight / total) items.push(lootItem(rollRow(bags), level, tableId));
     }
     if (!items.length) items.push(makeGear(level, tableId));
+    if (Math.random() < 0.001) {
+        const gear = items.find(item => item.kind === 'armor' || item.kind === 'weapon');
+        if (Math.random() < 0.25 && RECIPES['grand-pack']) {
+            items.push({ kind: 'recipe', name: 'Pattern: Grand Pack', qty: 1, recipe: 'grand-pack', epic: true });
+        } else if (gear) gear.magic = true;
+    }
     return items;
 }
 
@@ -8861,6 +8882,40 @@ function installItems(list) {
         }
     }
     installCraftParts();
+    ensureBagRecipes();
+}
+
+function ensureBagRecipes() {
+    BAGS['grand-pack'] = { name: 'Grand Pack', slots: 10 };
+    RECIPES['traveler-pack'] = {
+        name: 'Traveler Pack',
+        set: 'cloth',
+        kind: 'bag',
+        bag: 'traveler-pack',
+        slots: 6,
+        cost: { cloth: 8, leather: 4 },
+        buy: true,
+        price: 48,
+        craftLevel: 20,
+        buyLevel: 6,
+        tier: 0,
+        loot: false,
+        icon: 'bag'
+    };
+    RECIPES['grand-pack'] = {
+        name: 'Grand Pack',
+        set: 'cloth',
+        kind: 'bag',
+        bag: 'grand-pack',
+        slots: 10,
+        cost: { cloth: 12, silk: 8, leather: 6 },
+        buy: false,
+        loot: true,
+        epic: true,
+        craftLevel: 120,
+        tier: 75,
+        icon: 'bag'
+    };
 }
 
 function costText(cost) {
@@ -9553,6 +9608,7 @@ app.post('/api/setup/password', requireAdmin, (req, res) => {
 });
 
 loadWorldFile();
+ensureBagRecipes();
 
 server.listen(PORT, () => {
     console.log(`Open World server running on http://0.0.0.0:${PORT}`);

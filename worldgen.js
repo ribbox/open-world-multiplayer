@@ -795,6 +795,14 @@ const SELL_RARITY = {
 
 export function itemRarity(item) {
     if (!item) return 1;
+    if (item.epic) return 4;
+    if (item.kind === 'bag') {
+        const slots = Number(item.slots) || 4;
+        if (slots >= 10) return 4;
+        if (slots >= 6) return 3;
+        return 2;
+    }
+    if (item.kind === 'recipe') return 3;
     if (item.kind && SELL_RARITY[item.kind] == null && String(item.kind).indexOf('part-') === 0) {
         const id = String(item.kind);
         if (/thorium|diamond/.test(id)) return 5;
