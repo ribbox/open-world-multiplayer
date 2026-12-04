@@ -6075,11 +6075,9 @@
 
                 const colliders = [];
                 const placed = new Set();
-                placeChunkProps(cx, cz, group, colliders, placed);
-
                 scene.add(group);
                 loadedChunks.set(key, { group, colliders, placed });
-                placeThemeDress(cx, cz, group, colliders, false);
+                dressQueue.push(key);
                 return true;
             }
 
@@ -6185,12 +6183,13 @@
             }
 
             const dressQueue = [];
+            let chunkBuilt = false;
             function dressChunks() {
                 dressQueue.length = 0;
                 for (const key of loadedChunks.keys()) dressQueue.push(key);
             }
             function pumpDress() {
-                if (!dressQueue.length) return;
+                if (chunkBuilt || !dressQueue.length) return;
                 const key = dressQueue.shift();
                 const data = loadedChunks.get(key);
                 if (!data) return;
@@ -9200,12 +9199,12 @@
                 const currentCX = Math.floor(px / chunkSize);
                 const currentCZ = Math.floor(pz / chunkSize);
                 const reach = drawPreset().load;
-                let built = 0;
+                chunkBuilt = false;
                 for (let dx = -reach; dx <= reach; dx++) {
                     for (let dz = -reach; dz <= reach; dz++) {
                         if (generateChunk(currentCX + dx, currentCZ + dz)) {
-                            built += 1;
-                            if (built >= 1) return;
+                            chunkBuilt = true;
+                            return;
                         }
                     }
                 }

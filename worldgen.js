@@ -46,8 +46,11 @@ function rawHeight(x, z) {
 
 const ROAD_BED = 1.55;
 const ROAD_SHOULDER = 2.9;
+const ROAD_CELL = 32;
+const ROAD_PAD = 6;
 let designedRoads = [];
 let roadSamples = [];
+let roadGrid = new Map();
 
 function limitRoadGrade(dense) {
     const grade = Math.max(0.12, Math.min(0.32, shape.maxSlope * 0.42));
@@ -71,6 +74,7 @@ function limitRoadGrade(dense) {
 
 function rebuildRoads() {
     roadSamples = [];
+    roadGrid = new Map();
     for (const road of designedRoads) {
         const curve = curvePoints(road.points, road.edges, false);
         if (curve.length < 2) continue;
@@ -92,32 +96,66 @@ function rebuildRoads() {
         for (const point of dense) point.y = rawHeight(point.x, point.z);
         limitRoadGrade(dense);
         roadSamples.push(dense);
+        for (let i = 1; i < dense.length; i++) {
+            const a = dense[i - 1];
+            const b = dense[i];
+            const minx = Math.floor((Math.min(a.x, b.x) - ROAD_PAD) / ROAD_CELL);
+            const maxx = Math.floor((Math.max(a.x, b.x) + ROAD_PAD) / ROAD_CELL);
+            const minz = Math.floor((Math.min(a.z, b.z) - ROAD_PAD) / ROAD_CELL);
+            const maxz = Math.floor((Math.max(a.z, b.z) + ROAD_PAD) / ROAD_CELL);
+            for (let ix = minx; ix <= maxx; ix++) {
+                for (let iz = minz; iz <= maxz; iz++) {
+                    const key = ix + ',' + iz;
+                    let cell = roadGrid.get(key);
+                    if (!cell) {
+                        cell = [];
+                        roadGrid.set(key, cell);
+                    }
+                    cell.push(a, b);
+                }
+            }
+        }
     }
 }
 
-export function roadAt(x, z, reach = ROAD_SHOULDER) {
+function closestRoad(segments, x, z, reach) {
     let best = null;
-    for (const road of roadSamples) {
-        for (let i = 1; i < road.length; i++) {
-            const a = road[i - 1];
-            const b = road[i];
-            const abx = b.x - a.x;
-            const abz = b.z - a.z;
-            const len2 = abx * abx + abz * abz || 1e-6;
-            let t = ((x - a.x) * abx + (z - a.z) * abz) / len2;
-            if (t < 0) t = 0;
-            else if (t > 1) t = 1;
-            const px = a.x + abx * t;
-            const pz = a.z + abz * t;
-            const dx = x - px;
-            const dz = z - pz;
-            if (Math.abs(dx) > reach || Math.abs(dz) > reach) continue;
-            const dist = Math.hypot(dx, dz);
-            if (dist > reach) continue;
-            if (!best || dist < best.dist) best = { dist, y: a.y + (b.y - a.y) * t };
-        }
+    for (let i = 0; i < segments.length; i += 2) {
+        const a = segments[i];
+        const b = segments[i + 1];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const len2 = abx * abx + abz * abz || 1e-6;
+        let t = ((x - a.x) * abx + (z - a.z) * abz) / len2;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+        const px = a.x + abx * t;
+        const pz = a.z + abz * t;
+        const dx = x - px;
+        const dz = z - pz;
+        if (Math.abs(dx) > reach || Math.abs(dz) > reach) continue;
+        const dist = Math.hypot(dx, dz);
+        if (dist > reach) continue;
+        if (!best || dist < best.dist) best = { dist, y: a.y + (b.y - a.y) * t };
     }
     return best;
+}
+
+export function roadAt(x, z, reach = ROAD_SHOULDER) {
+    if (!(reach > 0)) return null;
+    if (reach > ROAD_PAD) {
+        let best = null;
+        for (const road of roadSamples) {
+            for (let i = 1; i < road.length; i++) {
+                const hit = closestRoad([road[i - 1], road[i]], x, z, reach);
+                if (hit && (!best || hit.dist < best.dist)) best = hit;
+            }
+        }
+        return best;
+    }
+    const cell = roadGrid.get(Math.floor(x / ROAD_CELL) + ',' + Math.floor(z / ROAD_CELL));
+    if (!cell) return null;
+    return closestRoad(cell, x, z, reach);
 }
 
 export function listRoads() {
