@@ -35,6 +35,32 @@ app.use((req, res, next) => {
 });
 app.use(express.static(__dirname));
 app.use(express.json({ limit: '1mb' }));
+const perfPath = path.join(dataDir, 'perf.log');
+app.post('/api/perf', (req, res) => {
+    const lines = Array.isArray(req.body && req.body.lines) ? req.body.lines : [];
+    const text = lines.slice(0, 40).map(line => String(line).replace(/[\r\n]/g, ' ').slice(0, 500)).filter(Boolean).join('\n');
+    if (!text) {
+        res.json({ ok: true });
+        return;
+    }
+    fs.mkdir(dataDir, { recursive: true }, () => {
+        fs.appendFile(perfPath, text + '\n', () => {
+            fs.stat(perfPath, (err, stat) => {
+                if (err || !stat || stat.size < 1500000) return;
+                fs.readFile(perfPath, (readErr, raw) => {
+                    if (readErr || !raw) return;
+                    fs.writeFile(perfPath, raw.subarray(Math.max(0, raw.length - 700000)), () => {});
+                });
+            });
+        });
+    });
+    res.json({ ok: true });
+});
+app.get('/api/perf', (req, res) => {
+    res.download(perfPath, 'perf.log', (err) => {
+        if (err && !res.headersSent) res.status(404).type('text/plain').send('No performance log yet');
+    });
+});
 
 function loadSave() {
     try {

@@ -1309,6 +1309,8 @@
                 </select>
             </label>
             <label><input type="checkbox" id="setFps"> Frames per second</label>
+            <label><input type="checkbox" id="setPerf" checked> Performance log</label>
+            <button type="button" class="text-btn" id="setPerfSave">Download performance log</button>
             <button type="button" class="text-btn" id="setFullscreen">Full screen</button>
             <h3>Keys</h3>
             <p>Click a key, then press the new one. Escape cancels. Arrow keys still move.</p>
@@ -1765,6 +1767,107 @@
         }
         let fpsFrames = 0;
         let fpsStamp = 0;
+        const perfLines = [];
+        const perfUnsent = [];
+        let perfHeaded = false;
+        let perfOn = true;
+        let perfAt = 0;
+        let perfBucket = 0;
+        let perfCount = 0;
+        let perfSum = 0;
+        let perfMin = 0;
+        let perfMax = 0;
+        let perfSlow = 0;
+        let perfWorst = 0;
+        let lastSim = 0;
+        let lastRender = 0;
+        let lastDraws = 0;
+        let lastTris = 0;
+        function perfEnabled() {
+            return perfOn;
+        }
+        function perfHeader() {
+            const gl = renderer.getContext();
+            const dbg = gl && gl.getExtension('WEBGL_debug_renderer_info');
+            const gpu = dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : '';
+            const mem = performance.memory;
+            return [
+                'perf ' + new Date().toISOString(),
+                'ua ' + navigator.userAgent,
+                'gpu ' + gpu,
+                'screen ' + window.innerWidth + 'x' + window.innerHeight + ' dpr ' + (renderer.getPixelRatio ? renderer.getPixelRatio() : window.devicePixelRatio),
+                'heap ' + (mem ? Math.round(mem.usedJSHeapSize / 1048576) + '/' + Math.round(mem.jsHeapSizeLimit / 1048576) + 'MB' : 'n/a')
+            ].join('\n');
+        }
+        function perfPush(line) {
+            perfLines.push(line);
+            perfUnsent.push(line);
+            if (perfLines.length > 2000) perfLines.splice(0, perfLines.length - 2000);
+            if (perfUnsent.length >= 5 || line.startsWith('HITCH')) {
+                const batch = perfUnsent.splice(0, 40);
+                fetch('/api/perf', {
+                    method: 'POST',
+                    headers: { 'content-type': 'application/json' },
+                    body: JSON.stringify({ lines: batch }),
+                    keepalive: true
+                }).catch(() => {});
+            }
+        }
+        function perfDownload() {
+            const blob = new Blob([perfHeader() + '\n' + perfLines.join('\n') + '\n'], { type: 'text/plain' });
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = 'perf.log';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+        }
+        function perfNote(now) {
+            if (!perfHeaded) {
+                perfHeaded = true;
+                perfHeader().split('\n').forEach(perfPush);
+            }
+            if (!perfBucket) perfBucket = now;
+            if (now - perfBucket < 1000) return;
+            const fps = perfCount ? Math.round(perfCount * 1000 / (now - perfBucket)) : 0;
+            const avg = perfCount ? Math.round(perfSum / perfCount) : 0;
+            const preset = (typeof drawPreset === 'function') ? drawPreset() : null;
+            const mem = performance.memory;
+            const info = renderer.info;
+            perfPush([
+                new Date().toISOString(),
+                'fps=' + fps,
+                'frame=' + avg + '/' + Math.round(perfMin) + '/' + Math.round(perfMax),
+                'slow=' + perfSlow,
+                'worst=' + Math.round(perfWorst),
+                'sim=' + Math.round(lastSim),
+                'render=' + Math.round(lastRender),
+                'draws=' + (info.render.calls || 0),
+                'tris=' + (info.render.triangles || 0),
+                'geoms=' + (info.memory.geometries || 0),
+                'tex=' + (info.memory.textures || 0),
+                'progs=' + (info.programs ? info.programs.length : 0),
+                'dist=' + (window.drawDistance || 'far'),
+                'fog=' + (preset ? preset.fogFar : 0),
+                'chunks=' + loadedChunks.size,
+                'dress=' + dressQueue.length,
+                'cols=' + allColliders.length,
+                'npcs=' + worldNpcs.size,
+                'players=' + remotePlayers.size,
+                'x=' + Math.round(characterGroup.position.x),
+                'z=' + Math.round(characterGroup.position.z),
+                'hidden=' + (document.hidden ? 1 : 0),
+                'heap=' + (mem ? Math.round(mem.usedJSHeapSize / 1048576) : 0)
+            ].join(' '));
+            perfBucket = now;
+            perfCount = 0;
+            perfSum = 0;
+            perfMin = 0;
+            perfMax = 0;
+            perfSlow = 0;
+            perfWorst = 0;
+        }
         function applyFpsVisible(on) {
             const readout = document.getElementById('fps');
             if (readout) readout.hidden = !on;
@@ -1775,6 +1878,7 @@
             const sound = document.getElementById('setSound');
             const music = document.getElementById('setMusic');
             const fps = document.getElementById('setFps');
+            const perf = document.getElementById('setPerf');
             const draw = document.getElementById('setDraw');
             const drawId = draw && (draw.value === 'near' || draw.value === 'medium' || draw.value === 'far') ? draw.value : 'far';
             window.drawDistance = drawId;
@@ -1782,6 +1886,7 @@
                 sound: !sound || sound.checked,
                 music: !music || music.checked,
                 fps: !!(fps && fps.checked),
+                perf: !perf || perf.checked,
                 draw: drawId,
                 binds
             }));
@@ -1798,10 +1903,13 @@
             const sound = document.getElementById('setSound');
             const music = document.getElementById('setMusic');
             const fps = document.getElementById('setFps');
+            const perf = document.getElementById('setPerf');
             const draw = document.getElementById('setDraw');
             if (sound) sound.checked = saved.sound !== false;
             if (music) music.checked = saved.music !== false;
             if (fps) fps.checked = saved.fps === true;
+            if (perf) perf.checked = saved.perf !== false;
+            perfOn = !perf || perf.checked;
             if (draw) draw.value = saved.draw === 'near' || saved.draw === 'medium' ? saved.draw : 'far';
             window.drawDistance = draw ? draw.value : 'far';
             applyFpsVisible(!!(fps && fps.checked));
@@ -1891,6 +1999,11 @@
             applyFpsVisible(event.target.checked);
             saveSettings();
         });
+        document.getElementById('setPerf').addEventListener('change', (event) => {
+            perfOn = event.target.checked;
+            saveSettings();
+        });
+        document.getElementById('setPerfSave').addEventListener('click', () => perfDownload());
         document.getElementById('setDraw').addEventListener('change', () => {
             saveSettings();
             if (typeof window.applyDrawDistance === 'function') window.applyDrawDistance(window.drawDistance);
@@ -11503,6 +11616,12 @@
 
             function animate() {
                 requestAnimationFrame(animate);
+                const perfNow = performance.now();
+                const gap = perfAt ? perfNow - perfAt : 0;
+                perfAt = perfNow;
+                if (perfEnabled() && gap > 50) {
+                    perfPush('HITCH ' + new Date().toISOString() + ' gap=' + Math.round(gap) + ' sim=' + Math.round(lastSim) + ' render=' + Math.round(lastRender) + ' draws=' + lastDraws + ' tris=' + lastTris);
+                }
                 const board = document.getElementById('market');
                 if (board && board.classList.contains('open') && !nearestRole('broker')) board.classList.remove('open');
                 if (craftJob) {
@@ -11922,7 +12041,24 @@
                         fpsStamp = now;
                     }
                 }
+                const perfRenderAt = performance.now();
                 renderer.render(scene, camera);
+                if (perfEnabled()) {
+                    const done = performance.now();
+                    lastSim = Math.max(0, perfRenderAt - perfNow);
+                    lastRender = Math.max(0, done - perfRenderAt);
+                    lastDraws = renderer.info.render.calls || 0;
+                    lastTris = renderer.info.render.triangles || 0;
+                    if (gap > 0) {
+                        perfCount += 1;
+                        perfSum += gap;
+                        perfMin = perfMin ? Math.min(perfMin, gap) : gap;
+                        perfMax = Math.max(perfMax, gap);
+                        if (gap >= 40) perfSlow += 1;
+                        if (gap > perfWorst) perfWorst = gap;
+                    }
+                    perfNote(done);
+                }
                 if (fpsText) {
                     const draws = renderer.info.render.calls;
                     const tris = Math.round(renderer.info.render.triangles / 1000);
