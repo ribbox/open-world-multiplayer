@@ -1149,6 +1149,7 @@
         Hold Right Mouse: Rotate Camera &nbsp; Mouse Wheel: Zoom<br>
         Return to the inn where you set your rest. Stand still for a moment. Moving or combat cancels it<br>
         Inn Travel: Only a dedicated travel inn can send you to another map. You arrive at that land's travel inn<br>
+        A travel inn sells a riding horse for 1 silver 20 copper. Press G to mount. The horse is faster than sprint, on land. Dismount to fight. A hit knocks you off. It will not enter the water<br>
         A slot darkens while that action cools down. Right-click a slot to assign a trained action<br>
         Gather if something is close, otherwise attack your target<br>
         Click an NPC or another player to target them<br>
@@ -1560,6 +1561,7 @@
                 hit() { noise(0.05, 0.14, 280); tone(96, 0.08, 'sine', 0.12, 0, -28); },
                 kill() { tone(196, 0.08, 'square', 0.05); tone(110, 0.18, 'sine', 0.1, 0.05, -40); },
                 hurt() { noise(0.09, 0.18, 220); tone(74, 0.14, 'sine', 0.14, 0, -20); },
+                hoof() { noise(0.045, 0.09, 160); tone(78, 0.06, 'sine', 0.08, 0, -18); tone(64, 0.05, 'sine', 0.05, 0.09, -12); },
                 block() { tone(1680, 0.04, 'square', 0.035); noise(0.04, 0.07, 1800); },
                 death() { tone(196, 0.38, 'sine', 0.1, 0, -140); noise(0.22, 0.07, 180); },
                 revive() { tone(330, 0.12, 'sine', 0.07); tone(494, 0.14, 'sine', 0.06, 0.08); tone(659, 0.18, 'sine', 0.05, 0.15); },
@@ -1704,7 +1706,7 @@
         const THEME_LABEL = { forest: 'Forest', hills: 'Hills', shore: 'Shore', tavern: 'Camp', crypt: 'Dungeon', wild: 'Wilds' };
         const DEFAULT_BINDS = {
             forward: 'KeyW', back: 'KeyS', left: 'KeyA', right: 'KeyD', sprint: 'ShiftLeft', jump: 'Space',
-            action: 'KeyE', loot: 'KeyF', talk: 'KeyT', hearth: 'KeyH', target: 'Tab', party: 'KeyP', body: 'KeyR',
+            action: 'KeyE', loot: 'KeyF', talk: 'KeyT', hearth: 'KeyH', mount: 'KeyG', target: 'Tab', party: 'KeyP', body: 'KeyR',
             bag: 'KeyB', character: 'KeyC', quests: 'KeyL', map: 'KeyM', chat: 'Enter',
             pagePrev: 'BracketLeft', pageNext: 'BracketRight',
             bar1: 'Digit1', bar2: 'Digit2', bar3: 'Digit3', bar4: 'Digit4',
@@ -1712,7 +1714,7 @@
         };
         const BIND_GROUPS = [
             ['Move', [['forward', 'Forward'], ['back', 'Back'], ['left', 'Turn left'], ['right', 'Turn right'], ['sprint', 'Sprint'], ['jump', 'Jump']]],
-            ['Actions', [['action', 'Gather / attack'], ['loot', 'Loot / portal'], ['talk', 'Talk'], ['hearth', 'Hearth'], ['target', 'Target'], ['party', 'Invite'], ['body', 'Return to body']]],
+            ['Actions', [['action', 'Gather / attack'], ['loot', 'Loot / portal'], ['talk', 'Talk'], ['hearth', 'Hearth'], ['mount', 'Mount'], ['target', 'Target'], ['party', 'Invite'], ['body', 'Return to body']]],
             ['Windows', [['bag', 'Bag'], ['character', 'Character'], ['quests', 'Quest log'], ['map', 'World map'], ['chat', 'Chat'], ['pagePrev', 'Previous page'], ['pageNext', 'Next page']]],
             ['Action bar', [['bar1', 'Slot 1'], ['bar2', 'Slot 2'], ['bar3', 'Slot 3'], ['bar4', 'Slot 4'], ['bar5', 'Slot 5'], ['bar6', 'Slot 6'], ['bar7', 'Slot 7'], ['bar8', 'Slot 8']]]
         ];
@@ -7250,6 +7252,10 @@
             }
 
             function tryGather() {
+                if (mounted) {
+                    showMessage('Dismount to fight');
+                    return;
+                }
                 const px = characterGroup.position.x;
                 const pz = characterGroup.position.z;
                 const gatherRange = 2.8;
@@ -7343,6 +7349,11 @@
             function tryAttack(ability, auto) {
                 const action = ACTIONS[ability];
                 if (!action || !action.weapon) return;
+                if (mounted) {
+                    if (!auto) showMessage('Dismount to fight');
+                    autoAttack = false;
+                    return;
+                }
                 if (ghost) {
                     if (!auto) showMessage('You are a ghost');
                     autoAttack = false;
@@ -7809,6 +7820,10 @@
             }
 
             function castSpecial(id) {
+                if (mounted) {
+                    showMessage('Dismount to fight');
+                    return;
+                }
                 if (ghost) {
                     showMessage('You are a ghost');
                     return;
@@ -7838,6 +7853,10 @@
             function useAction(id) {
                 const action = ACTIONS[id];
                 if (!action) return;
+                if (mounted && action.kind !== 'potion') {
+                    showMessage('Dismount to fight');
+                    return;
+                }
                 if (action.kind === 'special') {
                     castSpecial(id);
                     return;
@@ -8190,6 +8209,181 @@
                 };
                 model.userData.rigDone = done;
                 mixer.addEventListener('finished', done);
+            }
+
+            const HORSE_MULT = 3.2;
+            const SEAT_LIFT = 0.3;
+            const SEAT_POSE = {
+                thighL: [-1.05, 0.12, 0.72],
+                thighR: [-1.05, -0.12, -0.72],
+                shinL: [1.55, 0, 0.08],
+                shinR: [1.55, 0, -0.08],
+                footL: [-0.45, 0, 0.25],
+                footR: [-0.45, 0, -0.25]
+            };
+            let mounted = false;
+
+            function horseMat(color) {
+                return new THREE.MeshLambertMaterial({ color });
+            }
+            function makeHorse() {
+                const horse = new THREE.Group();
+                const coat = horseMat(0x8d5a30);
+                const dark = horseMat(0x3a2718);
+                const mane = horseMat(0x24180f);
+                const leather = horseMat(0x6a3a24);
+                const blanket = horseMat(0x7c2c2c);
+                const hoof = horseMat(0x241c16);
+                const sock = horseMat(0xe4d2bc);
+                const mesh = (geo, mat, x, y, z) => {
+                    const m = new THREE.Mesh(geo, mat);
+                    m.position.set(x, y, z);
+                    m.castShadow = true;
+                    m.receiveShadow = true;
+                    return m;
+                };
+                horse.add(mesh(new THREE.BoxGeometry(0.4, 0.44, 0.92), coat, 0, 1.02, -0.02));
+                horse.add(mesh(new THREE.BoxGeometry(0.36, 0.34, 0.3), coat, 0, 0.98, 0.46));
+                horse.add(mesh(new THREE.BoxGeometry(0.42, 0.4, 0.34), coat, 0, 1.06, -0.5));
+                const neck = new THREE.Group();
+                neck.position.set(0, 1.16, 0.56);
+                neck.rotation.x = -0.8;
+                neck.add(mesh(new THREE.BoxGeometry(0.18, 0.5, 0.18), coat, 0, 0.24, 0));
+                neck.add(mesh(new THREE.BoxGeometry(0.07, 0.46, 0.1), mane, 0, 0.26, -0.1));
+                const head = new THREE.Group();
+                head.position.set(0, 0.5, 0);
+                head.rotation.x = 0.9;
+                head.add(mesh(new THREE.BoxGeometry(0.18, 0.2, 0.34), coat, 0, 0.02, 0.1));
+                head.add(mesh(new THREE.BoxGeometry(0.14, 0.12, 0.18), coat, 0, -0.05, 0.3));
+                head.add(mesh(new THREE.BoxGeometry(0.04, 0.04, 0.04), dark, 0.07, 0.06, 0.18));
+                head.add(mesh(new THREE.BoxGeometry(0.04, 0.04, 0.04), dark, -0.07, 0.06, 0.18));
+                head.add(mesh(new THREE.ConeGeometry(0.035, 0.13, 4), mane, 0.06, 0.16, 0));
+                head.add(mesh(new THREE.ConeGeometry(0.035, 0.13, 4), mane, -0.06, 0.16, 0));
+                neck.add(head);
+                horse.add(neck);
+                const tail = new THREE.Group();
+                tail.position.set(0, 1.2, -0.68);
+                tail.rotation.x = 0.55;
+                tail.add(mesh(new THREE.BoxGeometry(0.08, 0.5, 0.08), mane, 0, -0.22, 0));
+                horse.add(tail);
+                horse.userData.tail = tail;
+                horse.add(mesh(new THREE.BoxGeometry(0.5, 0.045, 0.46), blanket, 0, 1.26, -0.04));
+                horse.add(mesh(new THREE.BoxGeometry(0.3, 0.06, 0.22), leather, 0, 1.3, -0.04));
+                horse.add(mesh(new THREE.BoxGeometry(0.32, 0.1, 0.07), leather, 0, 1.36, 0.08));
+                horse.add(mesh(new THREE.BoxGeometry(0.36, 0.14, 0.08), leather, 0, 1.38, -0.18));
+                horse.add(mesh(new THREE.BoxGeometry(0.44, 0.05, 0.05), leather, 0, 0.82, 0.06));
+                const legs = [];
+                const places = [
+                    { x: 0.14, z: 0.36, phase: 0 },
+                    { x: -0.14, z: 0.36, phase: Math.PI },
+                    { x: 0.15, z: -0.4, phase: Math.PI },
+                    { x: -0.15, z: -0.4, phase: 0 }
+                ];
+                for (const place of places) {
+                    const pivot = new THREE.Group();
+                    pivot.position.set(place.x, 0.82, place.z);
+                    const knee = new THREE.Group();
+                    knee.position.y = -0.4;
+                    pivot.add(mesh(new THREE.BoxGeometry(0.11, 0.38, 0.12), coat, 0, -0.18, 0));
+                    knee.add(mesh(new THREE.BoxGeometry(0.09, 0.34, 0.09), coat, 0, -0.16, 0));
+                    knee.add(mesh(new THREE.BoxGeometry(0.095, 0.07, 0.095), sock, 0, -0.3, 0));
+                    knee.add(mesh(new THREE.BoxGeometry(0.1, 0.07, 0.13), hoof, 0, -0.38, 0.02));
+                    pivot.add(knee);
+                    horse.add(pivot);
+                    legs.push({ pivot, knee, phase: place.phase });
+                }
+                horse.userData.legs = legs;
+                horse.userData.neck = neck;
+                return horse;
+            }
+            function ensureHorse(group) {
+                if (group.userData.horse) return group.userData.horse;
+                const horse = makeHorse();
+                horse.visible = false;
+                group.add(horse);
+                group.userData.horse = horse;
+                return horse;
+            }
+            function gallopHorse(horse, speed, delta) {
+                if (!horse || !horse.visible) return 0;
+                const moving = speed > 0.8;
+                horse.userData.phase = (horse.userData.phase || 0) + delta * (moving ? 11 : 0);
+                const phase = horse.userData.phase;
+                const amp = moving ? 0.62 : 0;
+                for (const leg of horse.userData.legs) {
+                    const s = Math.sin(phase + leg.phase);
+                    leg.pivot.rotation.x = s * amp;
+                    leg.knee.rotation.x = Math.max(0, -s) * (moving ? 0.9 : 0);
+                }
+                if (horse.userData.tail) horse.userData.tail.rotation.z = Math.sin(phase * 0.45) * (moving ? 0.18 : 0.05);
+                if (horse.userData.neck) horse.userData.neck.rotation.x = -0.8 + Math.sin(phase * 2) * (moving ? 0.05 : 0);
+                const bob = moving ? Math.abs(Math.sin(phase * 2)) * 0.045 : 0;
+                horse.position.y = bob;
+                return bob;
+            }
+            function seatBones(model) {
+                if (!model) return null;
+                if (model.userData.seatBones) return model.userData.seatBones;
+                const bones = {};
+                model.traverse(obj => {
+                    if (obj.name && SEAT_POSE[obj.name] && !bones[obj.name]) bones[obj.name] = obj;
+                });
+                model.userData.seatBones = bones;
+                return bones;
+            }
+            function applySeat(model, on) {
+                const bones = seatBones(model);
+                if (!bones) return;
+                if (!on) {
+                    if (!model.userData.seated) return;
+                    for (const name of Object.keys(SEAT_POSE)) {
+                        const bone = bones[name];
+                        if (bone && name.startsWith('foot')) bone.rotation.set(0, 0, 0);
+                    }
+                    model.userData.seated = false;
+                    return;
+                }
+                model.userData.seated = true;
+                for (const [name, pose] of Object.entries(SEAT_POSE)) {
+                    const bone = bones[name];
+                    if (bone) bone.rotation.set(pose[0], pose[1], pose[2]);
+                }
+            }
+            function mountBlock() {
+                if (ghost) return 'You are a ghost';
+                if (!character || !character.horse) return 'Buy a horse at a travel inn';
+                if (activeCave) return 'No room to ride in here';
+                if (waterAt(characterGroup.position.x, characterGroup.position.z)) return 'The horse will not enter the water';
+                return '';
+            }
+            function setMounted(on, why) {
+                if (!!on === mounted) {
+                    if (on) {
+                        const block = mountBlock();
+                        if (block) showMessage(block);
+                    }
+                    return;
+                }
+                if (on) {
+                    const block = mountBlock();
+                    if (block) {
+                        showMessage(block);
+                        return;
+                    }
+                    mounted = true;
+                    showMessage('You mount up');
+                    sfx('hoof');
+                } else {
+                    mounted = false;
+                    if (why) showMessage(why);
+                }
+                const horse = ensureHorse(characterGroup);
+                horse.visible = mounted;
+                if (!mounted) horse.position.y = 0;
+            }
+            function toggleMount() {
+                if (mounted) setMounted(false, 'You dismount');
+                else setMounted(true);
             }
 
             function ensureCivilian(civ) {
@@ -10301,6 +10495,7 @@
                 else if (entry.role === 'trainer') tabs.push(['talents', 'Talents'], ['craft', 'Craft']);
                 else if (entry.role === 'inn') {
                     tabs.push(['rest', 'Rest']);
+                    if (entry.travel) tabs.push(['stable', 'Stable']);
                     if (entry.travel && travelMaps.length > 1) tabs.push(['travel', 'Travel']);
                 }
                 else if (entry.role === 'bank') tabs.push(['vault', 'Vault']);
@@ -10622,6 +10817,30 @@
                 parent.appendChild(grid);
             }
 
+            function renderStable(parent) {
+                const owned = !!(character && character.horse);
+                const note = document.createElement('p');
+                note.textContent = owned
+                    ? 'Your horse is ready. Press G to mount. Faster than sprint, on land. Dismount to fight. A hit knocks you off.'
+                    : 'A riding horse for the long road. Faster than sprint, anywhere on land. You get off to fight, and a hit knocks you off.';
+                parent.appendChild(note);
+                if (owned) return;
+                const line = document.createElement('div');
+                line.className = 'spell-row';
+                const label = document.createElement('div');
+                label.textContent = 'Riding horse';
+                line.appendChild(label);
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'text-btn gold-btn';
+                const coins = haveKind('coins');
+                button.textContent = formatMoney(120);
+                button.disabled = coins < 120;
+                button.addEventListener('click', () => sendCharacter('buyHorse'));
+                line.appendChild(button);
+                parent.appendChild(line);
+            }
+
             function renderService(parent, entry, tab) {
                 if (tab === 'buy') renderBuyList(parent);
                 else if (tab === 'sell') renderSellList(parent);
@@ -10638,7 +10857,8 @@
                     const hint = document.createElement('div');
                     hint.textContent = 'Press H anywhere to return to this inn. Stand still until you arrive.';
                     parent.appendChild(hint);
-                } else if (tab === 'travel') {
+                } else if (tab === 'stable') renderStable(parent);
+                else if (tab === 'travel') {
                     const note = document.createElement('p');
                     note.textContent = 'Only this inn travels between lands. You need the level, and you cannot travel while fighting. You arrive at that land\'s travel inn.';
                     parent.appendChild(note);
@@ -11422,6 +11642,7 @@
                     beginHearth();
                     return;
                 }
+                if (act === 'mount') toggleMount();
                 if (act === 'pagePrev') changePage(-1);
                 else if (act === 'pageNext') changePage(1);
                 else if (act === 'action') {
@@ -11676,9 +11897,11 @@
 
                 const angle = characterGroup.rotation.y;
                 const forward = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle));
-                let moveSpeed = baseSpeed * (keys.shift ? sprintMultiplier : 1);
                 const feetX = characterGroup.position.x;
                 const feetZ = characterGroup.position.z;
+                if (mounted && (ghost || activeCave)) setMounted(false, ghost ? '' : 'You dismount');
+                else if (mounted && waterAt(feetX, feetZ)) setMounted(false, 'The horse will not enter the water');
+                let moveSpeed = baseSpeed * (mounted ? HORSE_MULT : (keys.shift ? sprintMultiplier : 1));
                 if (!activeCave && waterAt(feetX, feetZ)) moveSpeed *= 0.45;
                 const move = new THREE.Vector3();
 
@@ -11714,7 +11937,8 @@
                         shoreX = spot.x;
                         shoreZ = spot.z;
                     }
-                    if (!blocked && !swimBlocked && !blocksClimb(feetX, feetZ, spot.x, spot.z)) {
+                    if (mounted && waterAt(spot.x, spot.z)) setMounted(false, 'The horse will not enter the water');
+                    else if (!blocked && !swimBlocked && !blocksClimb(feetX, feetZ, spot.x, spot.z)) {
                         characterGroup.position.x = spot.x;
                         characterGroup.position.z = spot.z;
                     }
@@ -11781,7 +12005,7 @@
 
                 const bed = activeCave ? 0.2 : terrainHeight(characterGroup.position.x, characterGroup.position.z);
                 const groundY = activeCave ? 0.2 : (bed < WATER_LEVEL - 0.05 ? WATER_LEVEL - 0.15 : bed);
-                if (keys.space && onGround) {
+                if (keys.space && onGround && !mounted) {
                     verticalVelocity = jumpSpeed;
                     onGround = false;
                     sfx('jump');
@@ -11805,7 +12029,7 @@
                 }
 
                 updateSwing(delta);
-                if (playerRig) setRigMove(playerRig, (keys.w || keys.s || arrows.up || arrows.down) && !hearth ? moveSpeed : 0);
+                if (playerRig) setRigMove(playerRig, mounted ? 0 : ((keys.w || keys.s || arrows.up || arrows.down) && !hearth ? moveSpeed : 0));
                 updatePoses(delta);
                 updateShots(delta);
                 const swirlTime = performance.now() * 0.001;
@@ -11821,6 +12045,9 @@
                 }
                 updateCombatFx(delta);
                 if (mixer) mixer.update(delta);
+                const rideBob = gallopHorse(characterGroup.userData.horse, mounted ? moveSpeed : 0, delta);
+                applySeat(playerRig, mounted);
+                if (playerModel && !playerModel.userData.pose) playerModel.position.y = (mounted ? SEAT_LIFT : 0) + (mounted ? rideBob : 0);
                 for (const remoteMixer of remoteMixers) remoteMixer.update(delta);
                 for (const entry of worldNpcs.values()) {
                     if (entry.dying) continue;
@@ -11913,7 +12140,16 @@
                         entry.lx = entry.mesh.position.x;
                         entry.lz = entry.mesh.position.z;
                         if (Math.hypot(dx, dz) > 0.02) entry.walkUntil = performance.now() + 280;
-                        setRigMove(body, performance.now() < (entry.walkUntil || 0) ? 2.4 : 0);
+                        const riding = !!(entry.data && entry.data.mounted);
+                        setRigMove(body, riding ? 0 : (performance.now() < (entry.walkUntil || 0) ? 2.4 : 0));
+                        applySeat(body, riding);
+                        const horse = riding ? ensureHorse(entry.mesh) : entry.mesh.userData.horse;
+                        if (horse) horse.visible = riding;
+                        const bob = gallopHorse(horse, riding && performance.now() < (entry.walkUntil || 0) ? 24 : 0, delta);
+                        const actor = entry.mesh.userData.actor;
+                        if (actor && !actor.userData.pose) actor.position.y = riding ? SEAT_LIFT + bob : 0;
+                        const label = entry.mesh.userData.label;
+                        if (label) label.position.y = riding ? 3.55 : 2.6;
                     }
                 }
                 if (selectedNpcId) refreshTargetFrame();
@@ -11932,7 +12168,7 @@
                         : 'You are a ghost. Return to your body.';
                 }
 
-                const camTarget = characterGroup.position.clone().add(new THREE.Vector3(0, 1.55, 0));
+                const camTarget = characterGroup.position.clone().add(new THREE.Vector3(0, mounted ? 2.05 : 1.55, 0));
                 const follow = activeCave ? Math.min(cameraDistance, 4.2) : cameraDistance;
                 const desired = new THREE.Vector3(
                     characterGroup.position.x + Math.sin(cameraYaw) * follow,
@@ -12311,6 +12547,7 @@
             }
 
             function enterGhost(corpse) {
+                if (mounted) setMounted(false);
                 ghost = true;
                 myCorpse = corpse || myCorpse;
                 document.getElementById('ghostBanner').hidden = false;
@@ -12935,6 +13172,7 @@
                         }
                     } else if (data.type === 'hurt') {
                         if (hearth) cancelHearth('Hearth interrupted');
+                        if (mounted && data.damage > 0) setMounted(false, 'A hit knocks you from the saddle');
                         applyStats(data);
                         showHurt();
                         if (data.absorbed && !data.damage) {
@@ -13246,6 +13484,7 @@
                         if (data.quiet && data.ok !== false) { /* arranged the bag */ }
                         else showMessage(data.ok === false ? (data.reason || 'Cannot do that') : (data.note || 'Character updated'));
                     } else if (data.type === 'reset') {
+                        if (mounted) setMounted(false);
                         if (data.inventory) applyInventory(data.inventory);
                         applyStats(data);
                         if (Array.isArray(data.actionbar)) actionBar = data.actionbar;
@@ -13302,6 +13541,7 @@
                             showMessage(data.reason || 'The portal does not answer');
                             sfx('deny');
                         } else if (data.action === 'enter') {
+                            if (mounted) setMounted(false, 'You dismount');
                             enterDungeonView(data.id);
                             characterGroup.position.set(data.x, 0.2, data.z);
                             verticalVelocity = 0;
@@ -13330,7 +13570,8 @@
                             y: characterGroup.position.y,
                             z: characterGroup.position.z,
                             rotY: characterGroup.rotation.y,
-                            tool: currentTool
+                            tool: currentTool,
+                            mounted
                         }));
                     }
                 }, 100);

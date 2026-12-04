@@ -1668,6 +1668,7 @@ function publicPlayer(id, p) {
         hp: p.hp,
         maxHp: p.maxHp,
         ghost: !!p.ghost,
+        mounted: !!p.mounted,
         corpse: p.corpse || null,
         gear: publicGear(p),
         blades: heldBlades(p),
@@ -2022,6 +2023,7 @@ function restoreFoughtMobs(player) {
 function becomeGhost(player, now) {
     if (player.ghost) return;
     dropStealth(player, null);
+    player.mounted = false;
     restoreFoughtMobs(player);
     player.ghost = true;
     player.minion = null;
@@ -3239,6 +3241,7 @@ function loadCharacter(prof) {
         skills[setId] = { level, xp: Math.max(0, Math.round(Number(cur.xp) || 0)), tiers };
     }
     prof.craftSkill = skills;
+    prof.horse = !!prof.horse;
     for (const [setId, skill] of Object.entries(skills)) {
         for (const tier of skill.tiers) {
             for (const id of Object.keys(RECIPES)) {
@@ -3377,6 +3380,7 @@ function publicCharacter(player) {
         talents: player.talents,
         spellRanks: player.spellRanks || {},
         recipes: player.recipes || [],
+        horse: !!player.horse,
         craft: publicCraft(),
         craftSkill: player.craftSkill || {},
         points: talentPoints(player),
@@ -3764,6 +3768,26 @@ function spendCoins(player, amount) {
     if (coinCount(player) < amount) return false;
     player.coins -= amount;
     return true;
+}
+
+const HORSE_COST = 120;
+
+function buyHorse(player) {
+    if (player.horse) return 'You already have a horse';
+    if (!spendCoins(player, HORSE_COST)) return 'Not enough coins';
+    player.horse = true;
+    savePlayer(player);
+    return null;
+}
+
+function acceptMount(player, want) {
+    player.mounted = !!want && !!player.horse && !player.ghost && !player.dungeonId && !waterAt(player.x, player.z);
+}
+
+function knockRider(player) {
+    if (!player || !player.mounted) return;
+    player.mounted = false;
+    broadcastSeen(player, { type: 'update', ...publicPlayer(player.persistentId, player) });
 }
 
 function countKind(player, kind) {
@@ -4604,6 +4628,7 @@ function savePlayer(player) {
     prof.level = player.level;
     prof.xp = player.xp;
     prof.coins = player.coins || 0;
+    prof.horse = !!player.horse;
     prof.materials = player.materials || blankMaterials();
     prof.dungeonId = player.dungeonId || '';
     prof.dungeonX = player.dungeonId ? player.x : 0;
@@ -6369,7 +6394,10 @@ function tickNpcs() {
                     owner.absorb -= absorbed;
                     damage -= absorbed;
                 }
-                if (damage > 0) owner.hp = Math.max(0, owner.hp - damage);
+                if (damage > 0) {
+                    owner.hp = Math.max(0, owner.hp - damage);
+                    knockRider(owner);
+                }
                 dropStealth(owner, 'You are seen');
                 enterCombat(owner, now);
                 if (owner.pet && owner.pet.alive) {
@@ -6577,6 +6605,8 @@ wss.on('connection', (ws) => {
                 lastGather: 0,
                 lastAttack: 0,
                 ghost: false,
+                mounted: false,
+                horse: !!prof.horse,
                 corpse: null,
                 spawn,
                 mapId: spawn.mapId || currentMapId(),
@@ -6664,6 +6694,7 @@ wss.on('connection', (ws) => {
                     player.y = 0.2;
                     if (typeof data.rotY === 'number') player.rotY = data.rotY;
                     if (data.tool === 'axe' || data.tool === 'pickaxe' || data.tool === 'sword' || data.tool === 'staff') player.tool = data.tool;
+                    acceptMount(player, data.mounted);
                     if (Math.hypot(player.x - data.x, player.z - data.z) > 0.45) {
                         send(ws, { type: 'teleport', x: player.x, y: 0.2, z: player.z, add: [], quiet: true });
                     }
@@ -6685,6 +6716,7 @@ wss.on('connection', (ws) => {
             }
             if (typeof data.rotY === 'number') player.rotY = data.rotY;
             if (data.tool === 'axe' || data.tool === 'pickaxe' || data.tool === 'sword' || data.tool === 'staff') player.tool = data.tool;
+            acceptMount(player, data.mounted);
             const revealed = revealFog(player);
             broadcastSeen(player, { type: 'update', ...publicPlayer(sessionId, player) });
             if (revealed.length) send(ws, { type: 'fog', add: revealed });
@@ -7707,6 +7739,7 @@ wss.on('connection', (ws) => {
             player.actionbar = defaultActionBar(null);
             player.legacyArmor = 0;
             player.ghost = false;
+            player.mounted = false;
             player.corpse = null;
             player.spawn = { x: home.x, z: home.z, name: home.name || 'Inn', mapId: player.mapId || '' };
             player.x = home.x;
@@ -7886,6 +7919,29 @@ wss.on('connection', (ws) => {
                 ok: !error,
                 reason: error || '',
                 note: error ? '' : ((recipe ? recipe.name : 'Pattern') + ' learned'),
+                character: publicCharacter(player),
+                inventory: inventoryOf(player),
+                ...statsOf(player)
+            });
+            return;
+        }
+
+        if (data.type === 'buyHorse') {
+            placePlayer(player, data);
+            if (player.ghost) {
+                send(ws, { type: 'character', ok: false, reason: 'You are a ghost', character: publicCharacter(player), inventory: inventoryOf(player), ...statsOf(player) });
+                return;
+            }
+            if (!nearTravelInn(player)) {
+                send(ws, { type: 'character', ok: false, reason: 'Buy a horse at a travel inn', character: publicCharacter(player), inventory: inventoryOf(player), ...statsOf(player) });
+                return;
+            }
+            const error = buyHorse(player);
+            send(ws, {
+                type: 'character',
+                ok: !error,
+                reason: error || '',
+                note: error ? '' : 'The horse is yours. Press G to mount.',
                 character: publicCharacter(player),
                 inventory: inventoryOf(player),
                 ...statsOf(player)
@@ -8583,6 +8639,7 @@ function tickHazards(now) {
             player.poolUntil = now + 800;
             player.hp = Math.max(0, player.hp - 6);
             enterCombat(player, now);
+            knockRider(player);
             send(player.ws, { type: 'hurt', damage: 6, absorbed: 0, attacker: 'Black water', ...statsOf(player) });
             if (player.hp <= 0) becomeGhost(player, now);
         }
