@@ -1783,6 +1783,7 @@
         let lastRender = 0;
         let lastDraws = 0;
         let lastTris = 0;
+        let perfFailed = false;
         function perfEnabled() {
             return perfOn;
         }
@@ -12042,26 +12043,34 @@
                 }
                 const perfRenderAt = performance.now();
                 renderer.render(scene, camera);
-                if (perfEnabled()) {
-                    const done = performance.now();
-                    lastSim = Math.max(0, perfRenderAt - perfNow);
-                    lastRender = Math.max(0, done - perfRenderAt);
-                    lastDraws = renderer.info.render.calls || 0;
-                    lastTris = renderer.info.render.triangles || 0;
-                    if (gap > 0) {
-                        perfCount += 1;
-                        perfSum += gap;
-                        perfMin = perfMin ? Math.min(perfMin, gap) : gap;
-                        perfMax = Math.max(perfMax, gap);
-                        if (gap >= 40) perfSlow += 1;
-                        if (gap > perfWorst) perfWorst = gap;
-                    }
-                    perfNote(done);
+                const drawsNow = renderer.info.render.calls;
+                const trisNow = renderer.info.render.triangles;
+                lastDraws = drawsNow;
+                lastTris = trisNow;
+                if (fpsText && fpsReadout) {
+                    const triLabel = trisNow >= 100000 ? Math.round(trisNow / 1000) + 'k' : (trisNow / 1000).toFixed(1) + 'k';
+                    fpsReadout.textContent = fpsText + ' · ' + drawsNow + ' draws · ' + triLabel + ' tris';
                 }
-                if (fpsText) {
-                    const draws = renderer.info.render.calls;
-                    const tris = Math.round(renderer.info.render.triangles / 1000);
-                    fpsReadout.textContent = fpsText + ' · ' + draws + ' draws · ' + tris + 'k tris';
+                if (perfEnabled()) {
+                    try {
+                        const done = performance.now();
+                        lastSim = Math.max(0, perfRenderAt - perfNow);
+                        lastRender = Math.max(0, done - perfRenderAt);
+                        if (gap > 0) {
+                            perfCount += 1;
+                            perfSum += gap;
+                            perfMin = perfMin ? Math.min(perfMin, gap) : gap;
+                            perfMax = Math.max(perfMax, gap);
+                            if (gap >= 40) perfSlow += 1;
+                            if (gap > perfWorst) perfWorst = gap;
+                        }
+                        perfNote(done);
+                    } catch (err) {
+                        if (!perfFailed) {
+                            perfFailed = true;
+                            console.error(err);
+                        }
+                    }
                 }
             }
             try { animate(); } catch (err) { console.error(err); }
