@@ -6499,6 +6499,87 @@
                 const turn = Math.floor(themeRoll(spot.n) * 4) * Math.PI / 2;
                 layPond(root, spot, turn);
             }
+            const lavaByChunk = new Map();
+            const lavaVents = [];
+            let lavaDirty = false;
+            let lavaMesh = null;
+            const lavaDummy = new THREE.Object3D();
+            const LAVA_BLOBS = 5;
+            const LAVA_CAP = 700;
+            function setChunkLava(key, vents) {
+                if (!vents || !vents.length) lavaByChunk.delete(key);
+                else lavaByChunk.set(key, vents);
+                lavaDirty = true;
+            }
+            function refreshLavaList() {
+                lavaVents.length = 0;
+                for (const [key, list] of lavaByChunk) {
+                    if (!loadedChunks.has(key)) {
+                        lavaByChunk.delete(key);
+                        continue;
+                    }
+                    for (let i = 0; i < list.length; i++) lavaVents.push(list[i]);
+                }
+                lavaDirty = false;
+            }
+            function ensureLavaMesh() {
+                if (lavaMesh) return lavaMesh;
+                const geo = new THREE.SphereGeometry(1, 6, 5);
+                const mat = new THREE.MeshLambertMaterial({ color: 0xffb15a, emissive: 0xff4a12, emissiveIntensity: 1.35 });
+                lavaMesh = new THREE.InstancedMesh(geo, mat, LAVA_CAP);
+                lavaMesh.count = 0;
+                lavaMesh.frustumCulled = false;
+                lavaMesh.castShadow = false;
+                lavaMesh.receiveShadow = false;
+                lavaMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+                scene.add(lavaMesh);
+                return lavaMesh;
+            }
+            function updateLava(now) {
+                if (lavaDirty) refreshLavaList();
+                if (!lavaVents.length) {
+                    if (lavaMesh) lavaMesh.visible = false;
+                    return;
+                }
+                const mesh = ensureLavaMesh();
+                if (activeCave) {
+                    mesh.visible = false;
+                    return;
+                }
+                const time = now * 0.001;
+                const px = characterGroup.position.x;
+                const pz = characterGroup.position.z;
+                let n = 0;
+                for (let v = 0; v < lavaVents.length && n + LAVA_BLOBS <= LAVA_CAP; v++) {
+                    const vent = lavaVents[v];
+                    const dx = vent.x - px;
+                    const dz = vent.z - pz;
+                    if (dx * dx + dz * dz > 110 * 110) continue;
+                    const roll = vent.n;
+                    const dur = 1.05 + roll * 0.5;
+                    const apex = 2.3 + roll * 1.9;
+                    const spread = 0.35 + roll * 0.75;
+                    for (let b = 0; b < LAVA_BLOBS; b++) {
+                        const t = (time / dur + b / LAVA_BLOBS + roll) % 1;
+                        const rise = 0.36;
+                        const u = t < rise ? t / rise : 1 - (t - rise) / (1 - rise);
+                        const h = Math.sin(u * Math.PI);
+                        const ang = roll * 6.283 + b * (Math.PI * 2 / LAVA_BLOBS);
+                        const fan = h * spread * (0.55 + (b % 3) * 0.22);
+                        const girth = 0.12 + h * 0.2;
+                        const stretch = girth + (1 - h) * 0.62;
+                        lavaDummy.position.set(vent.x + Math.cos(ang) * fan, vent.y + 0.16 + h * apex, vent.z + Math.sin(ang) * fan);
+                        lavaDummy.rotation.set(0, ang, 0);
+                        lavaDummy.scale.set(girth, Math.max(girth, stretch), girth);
+                        lavaDummy.updateMatrix();
+                        mesh.setMatrixAt(n, lavaDummy.matrix);
+                        n += 1;
+                    }
+                }
+                mesh.count = n;
+                mesh.visible = n > 0;
+                if (n) mesh.instanceMatrix.needsUpdate = true;
+            }
             function placeThemeDress(cx, cz, group, colliders, force) {
                 const camps = lastCamps ? lastCamps.length : -1;
                 const treesReady = !!treeTemplate;
@@ -6511,6 +6592,7 @@
                 group.add(root);
                 group.userData.themeRoot = root;
                 const kit = themeBits();
+                const lavaHere = [];
                 const scatter = (themeId, count, salt, place) => {
                     let hit = 0;
                     for (let i = 0; i < count * 3 && hit < count; i++) {
@@ -6593,6 +6675,7 @@
                     crack.rotation.z = Math.PI / 2;
                     crack.position.set(spot.lx, y + 0.08, spot.lz);
                     root.add(markTheme(crack));
+                    lavaHere.push({ x: spot.x, y, z: spot.z, n: themeRoll(spot.n + 4.2) });
                 });
                 scatter('hell', 5, 860, (spot, y) => {
                     addStickTree(root, kit.dead, spot.lx, spot.lz, y, spot.n, true);
@@ -6602,6 +6685,7 @@
                 group.userData.themeTrees = treesReady;
                 group.userData.themeGrass = grassReady;
                 group.userData.themeDuck = duckReady;
+                setChunkLava(cx + ',' + cz, lavaHere);
                 sealTheme(root);
             }
 
@@ -7188,6 +7272,8 @@
                     scene.remove(data.group);
                 }
                 loadedChunks.clear();
+                lavaByChunk.clear();
+                lavaDirty = true;
                 terrainMeshes.length = 0;
                 addRoadRibbons();
             }
@@ -9385,6 +9471,7 @@
                             colliderById.delete(c.id);
                         });
                         loadedChunks.delete(key);
+                        if (lavaByChunk.delete(key)) lavaDirty = true;
                     }
                 }
             }
@@ -12045,6 +12132,7 @@
                     }
                 }
                 updateCombatFx(delta);
+                updateLava(perfNow);
                 if (mixer) mixer.update(delta);
                 const rideBob = gallopHorse(characterGroup.userData.horse, (mounted && moving && !hearth) ? moveSpeed : 0, delta);
                 applySeat(playerRig, mounted);
