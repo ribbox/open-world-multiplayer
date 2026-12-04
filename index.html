@@ -8247,12 +8247,12 @@
                 horse.add(mesh(new THREE.BoxGeometry(0.42, 0.4, 0.34), coat, 0, 1.06, -0.5));
                 const neck = new THREE.Group();
                 neck.position.set(0, 1.16, 0.56);
-                neck.rotation.x = -0.8;
+                neck.rotation.x = 0.9;
                 neck.add(mesh(new THREE.BoxGeometry(0.18, 0.5, 0.18), coat, 0, 0.24, 0));
                 neck.add(mesh(new THREE.BoxGeometry(0.07, 0.46, 0.1), mane, 0, 0.26, -0.1));
                 const head = new THREE.Group();
                 head.position.set(0, 0.5, 0);
-                head.rotation.x = 0.9;
+                head.rotation.x = -0.75;
                 head.add(mesh(new THREE.BoxGeometry(0.18, 0.2, 0.34), coat, 0, 0.02, 0.1));
                 head.add(mesh(new THREE.BoxGeometry(0.14, 0.12, 0.18), coat, 0, -0.05, 0.3));
                 head.add(mesh(new THREE.BoxGeometry(0.04, 0.04, 0.04), dark, 0.07, 0.06, 0.18));
@@ -8316,7 +8316,7 @@
                     leg.knee.rotation.x = Math.max(0, -s) * (moving ? 0.9 : 0);
                 }
                 if (horse.userData.tail) horse.userData.tail.rotation.z = Math.sin(phase * 0.45) * (moving ? 0.18 : 0.05);
-                if (horse.userData.neck) horse.userData.neck.rotation.x = -0.8 + Math.sin(phase * 2) * (moving ? 0.05 : 0);
+                if (horse.userData.neck) horse.userData.neck.rotation.x = 0.9 + Math.sin(phase * 2) * (moving ? 0.05 : 0);
                 const bob = moving ? Math.abs(Math.sin(phase * 2)) * 0.045 : 0;
                 horse.position.y = bob;
                 return bob;
@@ -12045,7 +12045,7 @@
                 }
                 updateCombatFx(delta);
                 if (mixer) mixer.update(delta);
-                const rideBob = gallopHorse(characterGroup.userData.horse, mounted ? moveSpeed : 0, delta);
+                const rideBob = gallopHorse(characterGroup.userData.horse, (mounted && moving && !hearth) ? moveSpeed : 0, delta);
                 applySeat(playerRig, mounted);
                 if (playerModel && !playerModel.userData.pose) playerModel.position.y = (mounted ? SEAT_LIFT : 0) + (mounted ? rideBob : 0);
                 for (const remoteMixer of remoteMixers) remoteMixer.update(delta);
