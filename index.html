@@ -8334,19 +8334,20 @@
             function applySeat(model, on) {
                 const bones = seatBones(model);
                 if (!bones) return;
-                if (!on) {
-                    if (!model.userData.seated) return;
-                    for (const name of Object.keys(SEAT_POSE)) {
+                if (on) {
+                    model.userData.seated = true;
+                    for (const [name, pose] of Object.entries(SEAT_POSE)) {
                         const bone = bones[name];
-                        if (bone && name.startsWith('foot')) bone.rotation.set(0, 0, 0);
+                        if (bone) bone.rotation.set(pose[0], pose[1], pose[2]);
                     }
-                    model.userData.seated = false;
                     return;
                 }
-                model.userData.seated = true;
-                for (const [name, pose] of Object.entries(SEAT_POSE)) {
+                model.userData.seated = false;
+                const idle = model.userData.rigMoving === false;
+                for (const name of Object.keys(SEAT_POSE)) {
+                    if (!idle && !name.startsWith('foot')) continue;
                     const bone = bones[name];
-                    if (bone) bone.rotation.set(pose[0], pose[1], pose[2]);
+                    if (bone) bone.rotation.set(0, 0, 0);
                 }
             }
             function mountBlock() {
