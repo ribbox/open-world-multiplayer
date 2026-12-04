@@ -759,12 +759,12 @@ export const CAMP_LAYOUTS = SMALL_LAYOUTS.concat(['city']);
 export const CITY_RADIUS = 70;
 
 const ROLE_OFFSET = {
-    hamlet: { shop: [3.5, -2.4], trainer: [-3.6, -2.2], quest: [0.2, 3.5], inn: [0.4, 1.3], broker: [-1.8, -3.1] },
-    outpost: { shop: [3.2, -2.8], trainer: [-0.6, -3.4], quest: [3.4, 2.2], inn: [-3.2, 0.4], broker: [2.2, 1.8] },
-    market: { shop: [0.2, -3.1], trainer: [-3.4, 2.4], quest: [3.6, 2.2], inn: [0.1, 1.7], broker: [2.8, -0.6] },
-    shrine: { shop: [4.4, 0.2], trainer: [-4.4, 0.6], quest: [0, 4.6], inn: [0.2, -4.2], broker: [-2.2, -3.2] },
-    ruin: { shop: [3.4, -2.6], trainer: [-3.4, -2.2], quest: [0.6, 3.4], inn: [-0.2, 2.6], broker: [1.6, -3.8] },
-    ashes: { shop: [2.8, -1.8], trainer: [-2.8, -1.4], quest: [0.2, 2.8], inn: [1.5, 1.5], broker: [-1.8, 2.4] },
+    hamlet: { shop: [-5.2, -0.2], trainer: [-5.0, 2.8], quest: [5.2, 2.8], inn: [0, 4.0], broker: [5.2, 0.6] },
+    outpost: { shop: [5.2, -3.4], trainer: [5.0, -1.0], quest: [-5.2, 2.4], inn: [0, 4.0], broker: [-5.4, -1.4] },
+    market: { shop: [-5.2, -1.0], trainer: [-4.8, 2.6], quest: [4.8, 2.8], inn: [0, 4.0], broker: [5.2, -0.2] },
+    shrine: { shop: [-5.0, -1.8], trainer: [5.0, -1.2], quest: [4.6, 2.2], inn: [0, 4.0], broker: [-4.6, 2.2] },
+    ruin: { shop: [-5.0, -0.4], trainer: [5.2, -1.6], quest: [5.0, 2.4], inn: [0, 4.0], broker: [5.4, -3.6] },
+    ashes: { shop: [-5.2, -2.2], trainer: [5.2, -1.6], quest: [4.6, 2.2], inn: [0, 4.0], broker: [-5.0, 2.2] },
     city: { shop: [-10, -6], trainer: [10, 4], quest: [0, -10], inn: [0, 14], broker: [12, -6] }
 };
 

@@ -281,15 +281,20 @@ const NPC_KINDS = {
 };
 
 const GLADE_INN = campSpot('hamlet', 'inn', 0, 6);
+const GLADE_SHOP = campOffset(0, 6, -5.2, -0.2);
+const GLADE_TRAIN = campOffset(0, 6, -5.0, 2.8);
+const GLADE_QUEST = campOffset(0, 6, 5.2, 2.8);
+const GLADE_BANK = campOffset(0, 6, 3.6, 2.2);
+const GLADE_BROKER = campOffset(0, 6, 5.2, 0.6);
 const DEFAULT_SPAWN = { x: GLADE_INN.x, z: GLADE_INN.z, name: 'Holt' };
 
 const CIVILIANS = [
-    { id: 'mira', name: 'Mira', role: 'shop', title: 'Shop assistant', tint: '#f1c40f', x: 10, z: 4, text: 'I buy what you carry and sell potions and crafting skills. Bring coins.' },
-    { id: 'bram', name: 'Bram', role: 'trainer', title: 'Trainer', tint: '#5dade2', x: -10, z: 4, text: 'Choose a class, then train your spells with me. I also teach crafting tiers.' },
-    { id: 'sela', name: 'Sela', role: 'quest', title: 'Quest giver', tint: '#2ecc71', x: 0, z: 14, text: 'The boars are tearing up the glade.', quest: 'boar-tusks' },
+    { id: 'mira', name: 'Mira', role: 'shop', title: 'Shop assistant', tint: '#f1c40f', x: GLADE_SHOP.x, z: GLADE_SHOP.z, text: 'I buy what you carry and sell potions and crafting skills. Bring coins.' },
+    { id: 'bram', name: 'Bram', role: 'trainer', title: 'Trainer', tint: '#5dade2', x: GLADE_TRAIN.x, z: GLADE_TRAIN.z, text: 'Choose a class, then train your spells with me. I also teach crafting tiers.' },
+    { id: 'sela', name: 'Sela', role: 'quest', title: 'Quest giver', tint: '#2ecc71', x: GLADE_QUEST.x, z: GLADE_QUEST.z, text: 'The boars are tearing up the glade.', quest: 'boar-tusks' },
     { id: 'holt', name: 'Holt', role: 'inn', title: 'Travel inn', tint: '#e67e22', x: GLADE_INN.x, z: GLADE_INN.z, travel: true, text: 'This is the travel inn. Set your rest here, or travel to another land. Press H to return.' },
-    { id: 'nessa', name: 'Nessa', role: 'bank', title: 'Banker', tint: '#f4d03f', x: GLADE_INN.x + 3.2, z: GLADE_INN.z + 1.2, text: 'The vault is only here, in the main settlement. I will hold what you do not want to carry.' },
-    { id: 'quill', name: 'Quill', role: 'broker', title: 'Market broker', tint: '#d4a017', x: 6.2, z: 8.4, text: 'The board lists goods from every land. Only bag items that were never worn, and never taken from a named foe.' },
+    { id: 'nessa', name: 'Nessa', role: 'bank', title: 'Banker', tint: '#f4d03f', x: GLADE_BANK.x, z: GLADE_BANK.z, text: 'The vault is only here, in the main settlement. I will hold what you do not want to carry.' },
+    { id: 'quill', name: 'Quill', role: 'broker', title: 'Market broker', tint: '#d4a017', x: GLADE_BROKER.x, z: GLADE_BROKER.z, text: 'The board lists goods from every land. Only bag items that were never worn, and never taken from a named foe.' },
     { id: 'wren', name: 'Wren', role: 'quest', title: 'Fen watcher', tint: '#5dade2', x: 160, z: 30, text: 'The chapel drowned, but the prior did not. Clear the fen, then take a party of four through the portal.' }
 ];
 const STORY_CIVS = CIVILIANS.map(civ => ({ ...civ }));
