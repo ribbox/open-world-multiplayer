@@ -4600,6 +4600,7 @@ function notePlace(player) {
     const zone = placeLabel(player).slice(0, 32);
     if (prof.zone === zone) return false;
     prof.zone = zone;
+    if (player.friendAnnounced) tellFriendPresence(player.persistentId, true, true);
     return true;
 }
 
@@ -4612,6 +4613,195 @@ function knownPlace(prof) {
     }
     const spawn = prof.spawn || {};
     return zoneNameOnMap(prof.mapId || spawn.mapId || '', Number(spawn.x) || 0, Number(spawn.z) || 0).slice(0, 32);
+}
+
+const FRIEND_CAP = 20;
+
+function cleanFriendIds(list, selfId) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    for (const raw of list) {
+        const id = String(raw || '');
+        if (!/^[a-zA-Z0-9_-]{6,64}$/.test(id) || id === selfId || !save.players[id]) continue;
+        if (out.includes(id)) continue;
+        out.push(id);
+        if (out.length >= FRIEND_CAP) break;
+    }
+    return out;
+}
+
+function sameIdList(left, right) {
+    if (!Array.isArray(left) || left.length !== right.length) return false;
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+    return true;
+}
+
+function ensureFriendLists(id) {
+    const prof = save.players[id];
+    if (!prof) return null;
+    const friends = cleanFriendIds(prof.friends, id);
+    const incoming = cleanFriendIds(prof.friendIn, id).filter(other => !friends.includes(other));
+    const outgoing = cleanFriendIds(prof.friendOut, id).filter(other => !friends.includes(other));
+    if (!sameIdList(prof.friends, friends) || !sameIdList(prof.friendIn, incoming) || !sameIdList(prof.friendOut, outgoing)) {
+        prof.friends = friends;
+        prof.friendIn = incoming;
+        prof.friendOut = outgoing;
+        scheduleSave();
+    } else {
+        prof.friends = friends;
+        prof.friendIn = incoming;
+        prof.friendOut = outgoing;
+    }
+    return prof;
+}
+
+function ensureFriendKey(prof) {
+    if (!prof) return '';
+    if (typeof prof.friendKey === 'string' && /^[a-f0-9]{32}$/.test(prof.friendKey)) return prof.friendKey;
+    prof.friendKey = crypto.randomBytes(16).toString('hex');
+    scheduleSave();
+    return prof.friendKey;
+}
+
+function describeCharacter(id, withPlace) {
+    const prof = save.players[id];
+    if (!prof) return null;
+    const online = players.get(id);
+    const row = {
+        id,
+        name: sanitizeName(prof.name),
+        class: prof.class || '',
+        level: Math.max(1, Math.round((online && online.level) || prof.level || 1))
+    };
+    if (withPlace) {
+        row.online = !!online;
+        row.zone = online ? String(prof.zone || knownPlace(prof) || '').slice(0, 32) : '';
+    }
+    return row;
+}
+
+function publicFriends(id) {
+    const prof = ensureFriendLists(id);
+    if (!prof) return { friends: [], requests: [], pending: [] };
+    const rows = (ids, withPlace) => ids.map(fid => describeCharacter(fid, withPlace)).filter(Boolean);
+    const friends = rows(prof.friends, true).sort((a, b) => Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
+    return { friends, requests: rows(prof.friendIn, false), pending: rows(prof.friendOut, false) };
+}
+
+function pushFriends(id, note) {
+    const online = players.get(id);
+    if (!online) return;
+    send(online.ws, { type: 'friends', ok: true, note: note || '', ...publicFriends(id) });
+}
+
+function tellFriendPresence(id, online, quiet) {
+    const prof = save.players[id];
+    if (!prof || !Array.isArray(prof.friends)) return;
+    const live = players.get(id);
+    const packet = {
+        type: 'friendPresence',
+        id,
+        name: sanitizeName(prof.name),
+        online: !!online,
+        quiet: !!quiet,
+        level: Math.max(1, Math.round((live && live.level) || prof.level || 1)),
+        zone: online ? String(prof.zone || '').slice(0, 32) : '',
+        class: prof.class || ''
+    };
+    for (const fid of prof.friends) {
+        const other = players.get(fid);
+        if (other) send(other.ws, packet);
+    }
+}
+
+function matchCharacters(name, exceptId) {
+    const want = String(name || '').trim().toLowerCase();
+    if (!want) return [];
+    return Object.keys(save.players).filter(id => id !== exceptId && String(save.players[id].name || '').trim().toLowerCase() === want);
+}
+
+function friendAdd(selfId, name) {
+    const prof = ensureFriendLists(selfId);
+    if (!prof) return { error: 'That character is not in the world yet' };
+    const matches = matchCharacters(name, selfId);
+    if (!matches.length) {
+        if (String(prof.name || '').trim().toLowerCase() === String(name || '').trim().toLowerCase()) return { error: 'That is you' };
+        return { error: 'No character by that name' };
+    }
+    if (matches.length > 1) return { error: 'More than one character has that name' };
+    const otherId = matches[0];
+    const other = ensureFriendLists(otherId);
+    if (prof.friends.includes(otherId)) return { error: 'Already a friend' };
+    if (prof.friendOut.includes(otherId)) return { error: 'Request already sent' };
+    if (prof.friendIn.includes(otherId)) return friendAccept(selfId, otherId);
+    if (prof.friends.length >= FRIEND_CAP || prof.friendOut.length >= FRIEND_CAP) return { error: 'Your friend list is full' };
+    if (other.friendIn.length >= FRIEND_CAP) return { error: 'They have too many requests' };
+    prof.friendOut.push(otherId);
+    other.friendIn.push(selfId);
+    scheduleSave();
+    pushFriends(otherId, prof.name + ' wants to be friends');
+    return { error: '', note: 'Request sent to ' + other.name };
+}
+
+function friendAccept(selfId, otherId) {
+    const prof = ensureFriendLists(selfId);
+    const other = ensureFriendLists(otherId);
+    if (!prof || !other) return { error: 'That character is gone' };
+    if (prof.friends.includes(otherId)) return { error: '', note: 'Already friends' };
+    if (!prof.friendIn.includes(otherId)) return { error: 'No request from them' };
+    if (prof.friends.length >= FRIEND_CAP || other.friends.length >= FRIEND_CAP) return { error: 'A friend list is full' };
+    prof.friendIn = prof.friendIn.filter(id => id !== otherId);
+    other.friendOut = other.friendOut.filter(id => id !== selfId);
+    prof.friendOut = prof.friendOut.filter(id => id !== otherId);
+    other.friendIn = other.friendIn.filter(id => id !== selfId);
+    prof.friends.push(otherId);
+    other.friends.push(selfId);
+    scheduleSave();
+    pushFriends(otherId, prof.name + ' is now a friend');
+    return { error: '', note: other.name + ' is now a friend' };
+}
+
+function friendDecline(selfId, otherId) {
+    const prof = ensureFriendLists(selfId);
+    const other = otherId && save.players[otherId] ? ensureFriendLists(otherId) : null;
+    if (!prof) return { error: 'That character is gone' };
+    prof.friendIn = prof.friendIn.filter(id => id !== otherId);
+    if (other) {
+        other.friendOut = other.friendOut.filter(id => id !== selfId);
+        pushFriends(otherId, '');
+    }
+    scheduleSave();
+    return { error: '', note: 'Request declined' };
+}
+
+function friendRemove(selfId, otherId) {
+    const prof = ensureFriendLists(selfId);
+    const other = otherId && save.players[otherId] ? ensureFriendLists(otherId) : null;
+    if (!prof) return { error: 'That character is gone' };
+    const was = prof.friends.includes(otherId);
+    prof.friends = prof.friends.filter(id => id !== otherId);
+    prof.friendIn = prof.friendIn.filter(id => id !== otherId);
+    prof.friendOut = prof.friendOut.filter(id => id !== otherId);
+    if (other) {
+        other.friends = other.friends.filter(id => id !== selfId);
+        other.friendIn = other.friendIn.filter(id => id !== selfId);
+        other.friendOut = other.friendOut.filter(id => id !== selfId);
+        pushFriends(otherId, was ? prof.name + ' is no longer a friend' : '');
+    }
+    scheduleSave();
+    return { error: '', note: 'Removed' };
+}
+
+function ownsCharacter(req, id) {
+    if (!/^[a-zA-Z0-9_-]{6,64}$/.test(id)) return false;
+    const prof = save.players[id];
+    if (!prof) return false;
+    const account = accountFromToken(req);
+    if (account && Array.isArray(account.characters) && account.characters.some(row => row.id === id)) return true;
+    const body = req.body || {};
+    const fromMap = body.keys && typeof body.keys === 'object' ? body.keys[id] : '';
+    const key = String(fromMap || body.key || '');
+    return !!(prof.friendKey && /^[a-f0-9]{32}$/.test(key) && key === prof.friendKey);
 }
 
 function savePlayer(player) {
@@ -6674,6 +6864,9 @@ wss.on('connection', (ws) => {
             });
             seedNpcSeen(player, scene.npcs);
             broadcastSeen(player, { type: 'join', ...publicPlayer(persistentId, player) });
+            send(ws, { type: 'friends', friendKey: ensureFriendKey(prof), ...publicFriends(persistentId) });
+            player.friendAnnounced = true;
+            tellFriendPresence(persistentId, true, false);
             return;
         }
 
@@ -8179,6 +8372,17 @@ wss.on('connection', (ws) => {
             return;
         }
 
+        if (data.type === 'friendAdd' || data.type === 'friendAccept' || data.type === 'friendDecline' || data.type === 'friendRemove') {
+            const otherId = String(data.id || '');
+            let result = { error: 'Unknown' };
+            if (data.type === 'friendAdd') result = friendAdd(player.persistentId, data.name);
+            else if (data.type === 'friendAccept') result = friendAccept(player.persistentId, otherId);
+            else if (data.type === 'friendDecline') result = friendDecline(player.persistentId, otherId);
+            else result = friendRemove(player.persistentId, otherId);
+            send(ws, { type: 'friends', ok: !result.error, note: result.error || result.note || '', ...publicFriends(player.persistentId) });
+            return;
+        }
+
         if (data.type === 'partyKick') {
             const group = partyOf(player);
             if (!group || group.leader !== player.persistentId) {
@@ -8206,6 +8410,7 @@ wss.on('connection', (ws) => {
             for (const other of players.values()) {
                 if (other.seeing) other.seeing.delete(sessionId);
             }
+            tellFriendPresence(sessionId, false, false);
             broadcast({ type: 'leave', id: sessionId });
         }
     });
@@ -9488,6 +9693,39 @@ app.post('/api/characters/places', (req, res) => {
         if (zone) places[id] = zone;
     }
     res.json({ places });
+});
+
+app.post('/api/characters/friends', (req, res) => {
+    const ids = Array.isArray(req.body && req.body.ids) ? req.body.ids.slice(0, 8) : [];
+    const characters = [];
+    for (const raw of ids) {
+        const id = String(raw || '');
+        if (!ownsCharacter(req, id)) continue;
+        const prof = save.players[id];
+        characters.push({ id, name: sanitizeName(prof.name), ...publicFriends(id) });
+    }
+    res.json({ characters });
+});
+
+app.post('/api/characters/friends/act', (req, res) => {
+    const id = String((req.body && req.body.id) || '');
+    if (!ownsCharacter(req, id)) {
+        res.status(401).json({ error: 'Log in with the account that owns this character, or enter the world with them once' });
+        return;
+    }
+    const action = String((req.body && req.body.action) || '');
+    const otherId = String((req.body && req.body.otherId) || '');
+    let result = { error: 'Unknown' };
+    if (action === 'add') result = friendAdd(id, req.body && req.body.name);
+    else if (action === 'accept') result = friendAccept(id, otherId);
+    else if (action === 'decline') result = friendDecline(id, otherId);
+    else if (action === 'remove') result = friendRemove(id, otherId);
+    if (result.error) {
+        res.status(400).json({ error: result.error });
+        return;
+    }
+    const prof = save.players[id];
+    res.json({ ok: true, id, name: sanitizeName(prof.name), note: result.note || '', ...publicFriends(id) });
 });
 
 app.post('/api/account', (req, res) => {
