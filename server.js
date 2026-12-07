@@ -5,7 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
-import { chunkResources, zoneAt, zoneNpc, zoneCamp, zoneCampPlan, campSpot, campOffset, zoneInWorld, clampWorld, sellPrice, fogCellsAround, terrainHeight, designedZoneAt, listDesignedZones, listRoads, applyWorldConfig, installMaps, activateMap, currentMapId, mapBriefs, worldShape, boundaryInset, blocksClimb, swimTooFar, customMap, waterAt, ZONE_SIZE, WORLD_RADIUS, CITY_RADIUS, listDungeons, dungeonById, dungeonWorld, dungeonClamp, dungeonBlocked, dungeonTravel, zoneNameOnMap, sanitizeMobThemes } from './worldgen.js';
+import { chunkResources, zoneAt, zoneNpc, zoneCamp, zoneCampPlan, campSpot, campOffset, zoneInWorld, clampWorld, sellPrice, fogCellsAround, terrainHeight, designedZoneAt, listDesignedZones, listRoads, applyWorldConfig, installMaps, activateMap, currentMapId, mapBriefs, worldShape, boundaryInset, blocksClimb, swimTooFar, customMap, waterAt, ZONE_SIZE, WORLD_RADIUS, CITY_RADIUS, listDungeons, dungeonById, dungeonWorld, dungeonClamp, dungeonBlocked, dungeonTravel, zoneNameOnMap, sanitizeMobThemes, pushMap, withMap } from './worldgen.js';
 import { defaultIconName, iconKeyFromChoice } from './icons.js';
 import { buildWorkbook, readWorkbook, spreadsheetUrl, clipboardSheets } from './sheets.js';
 
@@ -190,11 +190,7 @@ function scheduleResourceRespawn(node, now = Date.now(), mapId = currentMapId())
 }
 
 function nodeOnMap(mapId, id) {
-    const prev = currentMapId();
-    if (mapId) activateMap(mapId);
-    const node = resourceById(id);
-    if (prev && prev !== currentMapId()) activateMap(prev);
-    return node;
+    return withMap(mapId, () => resourceById(id));
 }
 
 function armDepletedResources() {
@@ -233,17 +229,15 @@ function tickResourceRespawn(now) {
         });
     }
     if (!due.length) return;
-    const prev = currentMapId();
+    const dueRows = due;
     let changed = false;
-    for (const row of due) {
+    for (const row of dueRows) {
         resourceRespawn.delete(row.key);
-        if (row.mapId) activateMap(row.mapId);
-        const base = resourceById(row.id);
+        const base = withMap(row.mapId, () => resourceById(row.id));
         clearResource(row.mapId, row.id);
         changed = true;
         if (base && base.hits > 0) broadcast({ type: 'resource', id: base.id, hits: base.hits, mapId: row.mapId || '' });
     }
-    if (prev) activateMap(prev);
     if (changed) scheduleSave();
 }
 
@@ -395,7 +389,7 @@ function rebuildCivilians() {
     CIVILIANS.length = 0;
     const sites = [];
     runs.forEach((brief, index) => {
-        if (brief.id) activateMap(brief.id);
+        withMap(brief.id, () => {
         const before = CIVILIANS.length;
         if (!customMap()) {
             const story = STORY_CIVS.map(civ => ({ ...civ }));
@@ -496,6 +490,7 @@ function rebuildCivilians() {
             }
         }
         for (const site of campSites()) sites.push({ x: site.x, z: site.z, mapId: brief.id || '', r: site.layout === 'city' ? CITY_RADIUS : SETTLEMENT_RADIUS });
+        });
     });
     settlementSites = sites;
     if (briefs[0]) activateMap(briefs[0].id);
@@ -773,10 +768,11 @@ function readSpawn(prof) {
     const hasPoint = Number.isFinite(x) && Number.isFinite(z);
     let mapId = String((spawn && spawn.mapId) || '');
     if (!knownMap(mapId)) mapId = hasPoint ? firstMapId() : startMapId();
-    if (mapId) activateMap(mapId);
-    if (!hasPoint) return mapSpawn();
-    if (customMap() && boundaryInset(x, z) < 0) return mapSpawn();
-    return { x, z, name: String((spawn && spawn.name) || 'Inn').slice(0, 16), mapId: currentMapId() };
+    return withMap(mapId, () => {
+        if (!hasPoint) return mapSpawn();
+        if (customMap() && boundaryInset(x, z) < 0) return mapSpawn();
+        return { x, z, name: String((spawn && spawn.name) || 'Inn').slice(0, 16), mapId: currentMapId() };
+    });
 }
 
 function loadQuests(prof) {
@@ -1094,7 +1090,8 @@ function tickEscorts(dt, now) {
     let moved = false;
     for (const civ of CIVILIANS) {
         if (!civ.escort) continue;
-        if (civ.mapId && civ.mapId !== currentMapId()) activateMap(civ.mapId);
+        const popEscortMap = pushMap(civ.mapId);
+        try {
         const quest = QUESTS[civ.escort.questId];
         const active = quest && someoneNeeds(civ.escort.questId) && (quest.guardHp || 0) > 0;
         if (!active) {
@@ -1115,6 +1112,7 @@ function tickEscorts(dt, now) {
         const goal = (site.r || SETTLEMENT_RADIUS) + 22;
         if (stepCiv(civ, site.x + civ.escort.dx * goal, site.z + civ.escort.dz * goal, 2.2 * dt)) moved = true;
         if (!inSettlement(civ.x, civ.z) && !civ.escort.outsideAt) civ.escort.outsideAt = now;
+        } finally { popEscortMap(); }
     }
     if (moved && now - lastCivMove > 200) {
         lastCivMove = now;
@@ -1137,6 +1135,8 @@ function tickFolk(dt, now) {
     let moved = false;
     for (const civ of CIVILIANS) {
         if (civ.dungeonId || civ.escort || civ.homeX == null) continue;
+        const popFolkMap = pushMap(civ.mapId);
+        try {
         if (!folkNear(civ)) continue;
         if ([...players.values()].some(player => (player.mapId || '') === (civ.mapId || '') && Math.hypot(player.x - civ.x, player.z - civ.z) < 2.4)) continue;
         if (!civ.wander) civ.wander = { until: now + 600 + (folkHash(civ.id) % 2200), tx: civ.x, tz: civ.z };
@@ -1169,6 +1169,7 @@ function tickFolk(dt, now) {
         civ.z = held.z;
         civ.rotY = Math.atan2(dx, dz);
         moved = true;
+        } finally { popFolkMap(); }
     }
     if (moved && now - lastFolkMove > 180) {
         lastFolkMove = now;
@@ -1439,7 +1440,8 @@ function spawnHerdMob(quest, x, z) {
 
 function topUpQuestMobs() {
     for (const player of players.values()) {
-        if (player.mapId) activateMap(player.mapId);
+        const popQuestMap = pushMap(player.mapId);
+        try {
         for (const quest of Object.values(QUESTS)) {
             if (quest.type !== 'kill' && quest.type !== 'gather') continue;
             if (!quest.mob) continue;
@@ -1455,6 +1457,7 @@ function topUpQuestMobs() {
                 added += 1;
             }
         }
+        } finally { popQuestMap(); }
     }
     for (const npc of [...npcs.values()]) {
         if (!npc.herd || npc.aggroId) continue;
@@ -1475,9 +1478,10 @@ function syncQuestActors(now) {
             }
             if (mobs.some(npc => npc.alive || npc.respawnAt > now)) continue;
             const giver = giverOf(quest) || { x: 0, z: 8 };
-            if (giver.mapId) activateMap(giver.mapId);
-            const spot = spotNear(giver.x, giver.z, 1);
-            spawnQuestMob(quest, id, 0, spot.x, spot.z, '');
+            withMap(giver.mapId, () => {
+                const spot = spotNear(giver.x, giver.z, 1);
+                spawnQuestMob(quest, id, 0, spot.x, spot.z, '');
+            });
         } else if (quest.type === 'protect') {
             if (!someoneNeeds(id)) {
                 for (const npc of [...npcs.values()]) if (npc.questId === id) dropQuestMob(npc);
@@ -1485,17 +1489,18 @@ function syncQuestActors(now) {
             }
             const civ = protectTarget(quest);
             if (!civ) continue;
-            if (civ.mapId) activateMap(civ.mapId);
-            if (!quest.guardMax) quest.guardMax = 50 + quest.count * 20;
-            if (!quest.guardHp) quest.guardHp = quest.guardMax;
-            if (!civ.escort || civ.escort.questId !== id) beginEscort(civ, quest);
-            const pressure = protectPressure(civ.escort, quest, now);
-            quest.attackEvery = pressure.interval;
-            const alive = [...npcs.values()].filter(npc => npc.questId === id && (npc.alive || npc.respawnAt > now));
-            for (let i = alive.length; i < pressure.count; i++) {
-                const spot = attackSpot(civ, alive.length + i + 1);
-                spawnQuestMob(quest, id, now + i, spot.x, spot.z, civ.id);
-            }
+            withMap(civ.mapId, () => {
+                if (!quest.guardMax) quest.guardMax = 50 + quest.count * 20;
+                if (!quest.guardHp) quest.guardHp = quest.guardMax;
+                if (!civ.escort || civ.escort.questId !== id) beginEscort(civ, quest);
+                const pressure = protectPressure(civ.escort, quest, now);
+                quest.attackEvery = pressure.interval;
+                const alive = [...npcs.values()].filter(npc => npc.questId === id && (npc.alive || npc.respawnAt > now));
+                for (let i = alive.length; i < pressure.count; i++) {
+                    const spot = attackSpot(civ, alive.length + i + 1);
+                    spawnQuestMob(quest, id, now + i, spot.x, spot.z, civ.id);
+                }
+            });
         }
     }
     topUpQuestMobs();
@@ -1852,18 +1857,19 @@ const zoneSpawns = new Map();
 let activeAreas = new Map();
 
 function spawnAmbient(area) {
-    if (area.mapId) activateMap(area.mapId);
-    const spot = area.zone ? randomInZone(area.zone) : null;
-    if (area.zone && !spot) return;
-    const cell = spot ? zoneAt(spot.x, spot.z) : { zx: area.zx, zz: area.zz };
-    const npc = { id: 'a' + (ambientSeq++), zx: cell.zx, zz: cell.zz, ambient: true, mapId: area.mapId || currentMapId() };
-    placeNpc(npc, spot);
-    if (area.zone) {
-        const at = designedZoneAt(npc.x, npc.z);
-        if (!at || at.id !== area.zone.id) return;
-    }
-    if (!onLand(npc.x, npc.z)) return;
-    npcs.set(npc.id, npc);
+    withMap(area.mapId, () => {
+        const spot = area.zone ? randomInZone(area.zone) : null;
+        if (area.zone && !spot) return;
+        const cell = spot ? zoneAt(spot.x, spot.z) : { zx: area.zx, zz: area.zz };
+        const npc = { id: 'a' + (ambientSeq++), zx: cell.zx, zz: cell.zz, ambient: true, mapId: area.mapId || currentMapId() };
+        placeNpc(npc, spot);
+        if (area.zone) {
+            const at = designedZoneAt(npc.x, npc.z);
+            if (!at || at.id !== area.zone.id) return;
+        }
+        if (!onLand(npc.x, npc.z)) return;
+        npcs.set(npc.id, npc);
+    });
 }
 
 function fillArea(area, cap) {
@@ -1877,7 +1883,7 @@ function fillArea(area, cap) {
 }
 
 function tickAreaSpawns(area, now) {
-    if (area.mapId) activateMap(area.mapId);
+    withMap(area.mapId, () => {
     const rules = spawnRules(area);
     let plan = zoneSpawns.get(area.key);
     if (!plan) {
@@ -1900,6 +1906,7 @@ function tickAreaSpawns(area, now) {
         if (livingInArea(area) >= rules.cap) continue;
         spawnAmbient(area);
     }
+    });
 }
 
 function downNpc(npc) {
@@ -1921,7 +1928,7 @@ function refreshNpcZones() {
     const areas = new Map();
     const wantByMap = new Map();
     for (const [mapId, marks] of groups) {
-        activateMap(mapId);
+        withMap(mapId, () => {
         const want = new Set();
         for (const mark of marks) {
             const here = zoneAt(mark.x, mark.z);
@@ -1947,6 +1954,7 @@ function refreshNpcZones() {
                 areas.set(key, { key, zone, zx: cell.zx, zz: cell.zz, mapId });
             }
         }
+        });
     }
     activeAreas = areas;
     const unload = [];
@@ -1958,8 +1966,6 @@ function refreshNpcZones() {
         npcs.delete(id);
     }
     if (unload.length) broadcast({ type: 'npcUnload', ids: unload });
-    const back = firstMapId();
-    if (back) activateMap(back);
 }
 
 function fogStored(mapId, cell) {
@@ -1984,10 +1990,10 @@ function fogOn(player) {
 
 function revealFog(player) {
     if (!player.explored) player.explored = new Set();
-    if (player.mapId) activateMap(player.mapId);
     const add = [];
     const legacy = player.mapId && player.mapId === firstMapId();
-    for (const key of fogCellsAround(player.x, player.z)) {
+    const cells = withMap(player.mapId, () => fogCellsAround(player.x, player.z));
+    for (const key of cells) {
         const stored = fogStored(player.mapId, key);
         if (player.explored.has(stored) || (legacy && player.explored.has(key))) continue;
         player.explored.add(stored);
@@ -2044,8 +2050,7 @@ function becomeGhost(player, now) {
     player.corpse = corpse;
     let home = player.spawn;
     if (!home || (home.mapId && player.mapId && home.mapId !== player.mapId)) {
-        if (player.mapId) activateMap(player.mapId);
-        home = mapSpawn();
+        home = withMap(player.mapId, () => mapSpawn());
     }
     player.hp = 0;
     player.absorb = 0;
@@ -6249,7 +6254,8 @@ function tickNpcs() {
             npc.hp = npc.wounded ? Math.round(npc.maxHp * 0.3) : npc.maxHp;
             continue;
         }
-        if (npc.mapId && npc.mapId !== currentMapId()) activateMap(npc.mapId);
+        const popNpcMap = pushMap(npc.mapId);
+        try {
         if (!npc.alive) {
             if (npc.herd) {
                 const crowded = aliveKindNear(npc.homeX, npc.homeZ, npc.kind, 70, npc.mapId) >= 6;
@@ -6442,6 +6448,9 @@ function tickNpcs() {
             }
         }
         npc.rotY = Math.atan2(dx, dz);
+        } finally {
+            popNpcMap();
+        }
     }
 
     tickChapelBosses(now);
@@ -6481,7 +6490,7 @@ function tickNpcs() {
 
     if (now - lastNpcBroadcast > 100) {
         lastNpcBroadcast = now;
-        for (const player of players.values()) send(player.ws, { type: 'npcs', npcs: visibleNpcs(player) });
+        for (const player of players.values()) publishNpcs(player);
     }
     syncPartyVitals();
     syncQuestActors(now);
@@ -6660,16 +6669,18 @@ wss.on('connection', (ws) => {
                 place: inside ? null : { x: player.x, z: player.z },
                 trade: tradePayload(player).trade,
                 players: Array.from(players.entries())
-                    .filter(([pid, p]) => pid !== persistentId && sameView(player, p))
+                    .filter(([pid, p]) => pid !== persistentId && inInterest(player, p))
                     .map(([pid, p]) => publicPlayer(pid, p))
             });
+            seedNpcSeen(player, scene.npcs);
             broadcastSeen(player, { type: 'join', ...publicPlayer(persistentId, player) });
             return;
         }
 
         const player = sessionId ? players.get(sessionId) : null;
         if (!player || player.ws !== ws) return;
-        if (player.mapId) activateMap(player.mapId);
+        const popMap = pushMap(player.mapId);
+        try {
 
         if (data.type === 'threatWatch') {
             player.threatWatch = !!data.on;
@@ -7336,6 +7347,7 @@ wss.on('connection', (ws) => {
                 ...scene
             });
             refreshSight(player);
+            seedNpcSeen(player, scene.npcs);
             return;
         }
 
@@ -7387,7 +7399,11 @@ wss.on('connection', (ws) => {
             };
             if (changed) Object.assign(packet, sceneFor(player));
             send(ws, packet);
-            if (!changed) send(ws, { type: 'npcs', npcs: visibleNpcs(player) });
+            if (!changed) {
+                const list = visibleNpcs(player);
+                send(ws, { type: 'npcs', npcs: list });
+                seedNpcSeen(player, list);
+            } else seedNpcSeen(player, packet.npcs);
             refreshSight(player);
             return;
         }
@@ -7786,6 +7802,7 @@ wss.on('connection', (ws) => {
                 ...statsOf(player)
             });
             refreshSight(player);
+            seedNpcSeen(player, scene.npcs);
             return;
         }
 
@@ -8173,6 +8190,9 @@ wss.on('connection', (ws) => {
             leaveParty(member);
             return;
         }
+        } finally {
+            popMap();
+        }
     });
 
     ws.on('close', () => {
@@ -8183,6 +8203,9 @@ wss.on('connection', (ws) => {
             releaseHands(current);
             leaveParty(current);
             players.delete(sessionId);
+            for (const other of players.values()) {
+                if (other.seeing) other.seeing.delete(sessionId);
+            }
             broadcast({ type: 'leave', id: sessionId });
         }
     });
@@ -8403,17 +8426,110 @@ function sameView(a, b) {
     return (a.dungeonId || '') === (b.dungeonId || '');
 }
 
+const INTEREST = 140;
+const INTEREST_SQ = INTEREST * INTEREST;
+
+function nearPoint(ax, az, bx, bz) {
+    const dx = (ax || 0) - (bx || 0);
+    const dz = (az || 0) - (bz || 0);
+    return dx * dx + dz * dz <= INTEREST_SQ;
+}
+
+function inInterest(a, b) {
+    if (!sameView(a, b)) return false;
+    if (nearPoint(a.x, a.z, b.x, b.z)) return true;
+    if (a.corpse && nearPoint(b.x, b.z, a.corpse.x, a.corpse.z)) return true;
+    if (b.corpse && nearPoint(a.x, a.z, b.corpse.x, b.corpse.z)) return true;
+    return false;
+}
+
+function npcInView(player, npc) {
+    if (!npc || !npc.alive || npc.hp <= 0) return false;
+    const mapId = player.mapId || '';
+    if (mapId && npc.mapId && npc.mapId !== mapId) return false;
+    if (npc.instanceId) {
+        if (npc.instanceId !== player.instanceId) return false;
+    } else if (player.instanceId) return false;
+    return nearPoint(player.x, player.z, npc.x, npc.z);
+}
+
 function visibleNpcs(player) {
     const list = [];
-    const mapId = player.mapId || '';
     for (const npc of npcs.values()) {
-        if (!npc.alive) continue;
-        if (mapId && npc.mapId && npc.mapId !== mapId) continue;
-        if (npc.instanceId) {
-            if (npc.instanceId === player.instanceId) list.push(publicNpc(npc));
-        } else if (!player.instanceId) list.push(publicNpc(npc));
+        if (npcInView(player, npc)) list.push(publicNpc(npc));
     }
     return list;
+}
+
+function npcSig(npc) {
+    return Math.round(npc.x * 10) + ',' + Math.round(npc.z * 10) + ',' + Math.round((npc.rotY || 0) * 100) + ',' + Math.round(npc.hp || 0);
+}
+
+function seedNpcSeen(player, list) {
+    const seen = new Map();
+    for (const row of list || []) {
+        if (!row || !row.id) continue;
+        const npc = npcs.get(row.id);
+        if (npc) seen.set(row.id, npcSig(npc));
+    }
+    player.npcSeen = seen;
+}
+
+function publishNpcs(player) {
+    if (!player.npcSeen) player.npcSeen = new Map();
+    const seen = player.npcSeen;
+    const near = [];
+    const still = new Set();
+    for (const npc of npcs.values()) {
+        if (!npcInView(player, npc)) continue;
+        still.add(npc.id);
+        const sig = npcSig(npc);
+        if (seen.get(npc.id) === sig) continue;
+        seen.set(npc.id, sig);
+        near.push(publicNpc(npc));
+    }
+    const gone = [];
+    for (const id of seen.keys()) {
+        if (still.has(id)) continue;
+        gone.push(id);
+        seen.delete(id);
+    }
+    if (near.length) send(player.ws, { type: 'npcNear', npcs: near });
+    if (gone.length) send(player.ws, { type: 'npcUnload', ids: gone });
+}
+
+function syncSight(player, packet) {
+    const id = player.persistentId;
+    if (!player.seeing) player.seeing = new Set();
+    const nowNear = [];
+    for (const [oid, other] of players) {
+        if (other === player) continue;
+        if (inInterest(player, other)) nowNear.push(oid);
+    }
+    const nearSet = new Set(nowNear);
+    for (const oid of [...player.seeing]) {
+        if (nearSet.has(oid)) continue;
+        player.seeing.delete(oid);
+        const other = players.get(oid);
+        if (other && other.seeing) other.seeing.delete(id);
+        send(player.ws, { type: 'leave', id: oid });
+        if (other) send(other.ws, { type: 'leave', id });
+    }
+    for (const oid of nowNear) {
+        const other = players.get(oid);
+        if (!other) continue;
+        if (!other.seeing) other.seeing = new Set();
+        if (!player.seeing.has(oid)) {
+            player.seeing.add(oid);
+            other.seeing.add(id);
+            send(player.ws, { type: 'join', ...publicPlayer(oid, other) });
+            send(other.ws, { type: 'join', ...publicPlayer(id, player) });
+        } else if (packet && packet.type !== 'join') {
+            send(other.ws, packet);
+        } else {
+            send(other.ws, packet && packet.type === 'join' ? packet : { type: 'join', ...publicPlayer(id, player) });
+        }
+    }
 }
 
 function broadcastMap(mapId, data) {
@@ -8424,11 +8540,7 @@ function broadcastMap(mapId, data) {
 }
 
 function broadcastSeen(source, data) {
-    for (const other of players.values()) {
-        if (other === source || other.ws === source.ws) continue;
-        if (!sameView(source, other)) continue;
-        send(other.ws, data);
-    }
+    syncSight(source, data);
 }
 
 const LURE_RANGE = 16;
@@ -8486,12 +8598,7 @@ function pullToBlast(player, x, z, now) {
 }
 
 function refreshSight(player) {
-    for (const [id, other] of players) {
-        if (other === player) continue;
-        const see = sameView(player, other);
-        send(player.ws, see ? { type: 'join', ...publicPlayer(id, other) } : { type: 'leave', id });
-        send(other.ws, see ? { type: 'join', ...publicPlayer(player.persistentId, player) } : { type: 'leave', id: player.persistentId });
-    }
+    syncSight(player, { type: 'join', ...publicPlayer(player.persistentId, player) });
 }
 
 function tellInstance(instanceId, data) {
@@ -8604,7 +8711,9 @@ function enterChapel(player, cave) {
         z: spot.z,
         note: 'The Drowned Chapel. Up to four in a party. Move out of the black water.'
     });
-    send(player.ws, { type: 'npcs', npcs: visibleNpcs(player) });
+    const arrived = visibleNpcs(player);
+    send(player.ws, { type: 'npcs', npcs: arrived });
+    seedNpcSeen(player, arrived);
     refreshSight(player);
     return null;
 }
@@ -8621,7 +8730,9 @@ function leaveChapel(player) {
     }
     savePlayer(player);
     send(player.ws, { type: 'dungeon', ok: true, action: 'exit', x: player.x, y: player.y, z: player.z });
-    send(player.ws, { type: 'npcs', npcs: visibleNpcs(player) });
+    const outside = visibleNpcs(player);
+    send(player.ws, { type: 'npcs', npcs: outside });
+    seedNpcSeen(player, outside);
     for (const hz of hazards.values()) {
         if (hz.instanceId === instId) send(player.ws, { type: 'hazard', id: hz.id, on: false });
     }
@@ -8679,13 +8790,7 @@ function tickChapelBosses(now) {
 function spawnDungeonMobs() {
     const briefs = mapBriefs();
     const runs = briefs.length ? briefs : [{ id: '' }];
-    const back = currentMapId();
-    for (const brief of runs) {
-        if (brief.id) activateMap(brief.id);
-        spawnMobsForActiveMap();
-    }
-    if (back) activateMap(back);
-    else if (briefs[0] && briefs[0].id) activateMap(briefs[0].id);
+    for (const brief of runs) withMap(brief.id, () => spawnMobsForActiveMap());
 }
 
 const CITY_DUMMIES = [
@@ -8700,9 +8805,8 @@ function spawnCityDummies() {
     }
     const briefs = mapBriefs();
     const runs = briefs.length ? briefs : [{ id: '' }];
-    const back = currentMapId();
     for (const brief of runs) {
-        if (brief.id) activateMap(brief.id);
+        withMap(brief.id, () => {
         const mapId = currentMapId();
         for (const site of campSites()) {
             if (site.layout !== 'city') continue;
@@ -8735,9 +8839,8 @@ function spawnCityDummies() {
                 npcs.set(npc.id, npc);
             });
         }
+        });
     }
-    if (back) activateMap(back);
-    else if (briefs[0] && briefs[0].id) activateMap(briefs[0].id);
 }
 
 function spawnMobsForActiveMap() {
@@ -9165,19 +9268,20 @@ function resourcesFor(mapId) {
 }
 
 function sceneFor(player) {
-    if (player.mapId) activateMap(player.mapId);
-    const mapId = player.mapId || currentMapId();
-    return {
-        mapId,
-        maps: mapBriefs(),
-        world: publicWorld(),
-        civilians: civsOn(mapId),
-        camps: campSites(),
-        npcs: visibleNpcs(player),
-        chests: chestsOn(player),
-        fog: fogOn(player),
-        resources: resourcesFor(mapId)
-    };
+    return withMap(player.mapId, () => {
+        const mapId = player.mapId || currentMapId();
+        return {
+            mapId,
+            maps: mapBriefs(),
+            world: publicWorld(),
+            civilians: civsOn(mapId),
+            camps: campSites(),
+            npcs: visibleNpcs(player),
+            chests: chestsOn(player),
+            fog: fogOn(player),
+            resources: resourcesFor(mapId)
+        };
+    });
 }
 
 function publicWorld() {
@@ -9226,16 +9330,17 @@ function applyLoaded(config) {
     installMaps(maps);
     const stored = [];
     for (const brief of mapBriefs()) {
-        activateMap(brief.id);
-        stored.push({
-            id: brief.id,
-            name: brief.name,
-            minLevel: brief.minLevel,
-            maxLevel: brief.maxLevel,
-            zones: listDesignedZones(),
-            bounds: worldShape(),
-            roads: listRoads(),
-            dungeons: listDungeons()
+        withMap(brief.id, () => {
+            stored.push({
+                id: brief.id,
+                name: brief.name,
+                minLevel: brief.minLevel,
+                maxLevel: brief.maxLevel,
+                zones: listDesignedZones(),
+                bounds: worldShape(),
+                roads: listRoads(),
+                dungeons: listDungeons()
+            });
         });
     }
     if (stored[0]) activateMap(stored[0].id);
@@ -9502,15 +9607,14 @@ function workbookBytes() {
 function sheetPlaces() {
     const briefs = mapBriefs();
     if (!briefs.length) return { zones: listDesignedZones(), dungeons: listDungeons() };
-    const prev = currentMapId();
     const zones = [];
     const dungeons = [];
     for (const brief of briefs) {
-        activateMap(brief.id);
-        for (const zone of listDesignedZones()) zones.push({ ...zone, name: (brief.name || 'Lands') + ' — ' + zone.name });
-        for (const dungeon of listDungeons()) dungeons.push({ ...dungeon, name: (brief.name || 'Lands') + ' — ' + dungeon.name });
+        withMap(brief.id, () => {
+            for (const zone of listDesignedZones()) zones.push({ ...zone, name: (brief.name || 'Lands') + ' — ' + zone.name });
+            for (const dungeon of listDungeons()) dungeons.push({ ...dungeon, name: (brief.name || 'Lands') + ' — ' + dungeon.name });
+        });
     }
-    if (prev) activateMap(prev);
     return { zones, dungeons };
 }
 
@@ -9633,14 +9737,15 @@ app.put('/api/setup/config', requireAdmin, (req, res) => {
         let moved = false;
         if (!knownMap(player.mapId)) {
             player.mapId = startMapId() || firstMapId();
-            activateMap(player.mapId);
-            const home = mapSpawn();
-            player.x = home.x;
-            player.z = home.z;
-            player.y = terrainHeight(player.x, player.z);
-            player.dungeonId = '';
-            player.instanceId = '';
-            player.spawn = home;
+            withMap(player.mapId, () => {
+                const home = mapSpawn();
+                player.x = home.x;
+                player.z = home.z;
+                player.y = terrainHeight(player.x, player.z);
+                player.dungeonId = '';
+                player.instanceId = '';
+                player.spawn = home;
+            });
             savePlayer(player);
             moved = true;
         }
@@ -9663,6 +9768,7 @@ app.put('/api/setup/config', requireAdmin, (req, res) => {
             craft: publicCraft()
         });
         send(player.ws, { type: 'stats', leveled, ...statsOf(player) });
+        seedNpcSeen(player, scene.npcs);
     }
     res.json({ ok: true, config: setupPayload() });
 });

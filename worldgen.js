@@ -178,7 +178,8 @@ function shapedHeight(x, z) {
 
 let heightCache = new Map();
 
-export function terrainHeight(x, z) {
+export function terrainHeight(x, z, mapId) {
+    if (mapId && mapId !== activeMapId) return withMap(mapId, () => terrainHeight(x, z));
     const key = Math.round(x * 50) * 131071 + Math.round(z * 50);
     const hit = heightCache.get(key);
     if (hit !== undefined) return hit;
@@ -289,7 +290,8 @@ export function zoneName(zx, zz) {
     return ZONE_A[Math.floor(rand() * ZONE_A.length)] + ' ' + ZONE_B[Math.floor(rand() * ZONE_B.length)];
 }
 
-export function zoneAt(x, z) {
+export function zoneAt(x, z, mapId) {
+    if (mapId && mapId !== activeMapId) return withMap(mapId, () => zoneAt(x, z));
     const zx = Math.floor((x + ZONE_SIZE / 2) / ZONE_SIZE);
     const zz = Math.floor((z + ZONE_SIZE / 2) / ZONE_SIZE);
     const originX = zx * ZONE_SIZE - ZONE_SIZE / 2;
@@ -632,7 +634,8 @@ function applyBoundary(x, z, h) {
     return h;
 }
 
-export function blocksClimb(x0, z0, x1, z1) {
+export function blocksClimb(x0, z0, x1, z1, mapId) {
+    if (mapId && mapId !== activeMapId) return withMap(mapId, () => blocksClimb(x0, z0, x1, z1));
     const dist = Math.hypot(x1 - x0, z1 - z0);
     if (dist < 0.0001) return false;
     const steps = Math.max(1, Math.ceil(dist / 0.45));
@@ -648,7 +651,8 @@ export function blocksClimb(x0, z0, x1, z1) {
     return false;
 }
 
-export function waterAt(x, z) {
+export function waterAt(x, z, mapId) {
+    if (mapId && mapId !== activeMapId) return withMap(mapId, () => waterAt(x, z));
     return terrainHeight(x, z) < WATER_LEVEL + 0.05;
 }
 
@@ -656,7 +660,8 @@ export function swimRange() {
     return shape.swim;
 }
 
-export function swimTooFar(x, z) {
+export function swimTooFar(x, z, mapId) {
+    if (mapId && mapId !== activeMapId) return withMap(mapId, () => swimTooFar(x, z));
     if (!waterAt(x, z)) return false;
     const reach = shape.swim;
     const step = 4;
@@ -691,7 +696,8 @@ export function worldBounds() {
     return { min: -half, max: half };
 }
 
-export function clampWorld(x, z, margin = 2) {
+export function clampWorld(x, z, margin = 2, mapId) {
+    if (mapId && mapId !== activeMapId) return withMap(mapId, () => clampWorld(x, z, margin));
     if (shape.samples && shape.samples.length >= 3) {
         const allow = shape.edge === 'sea' ? -shape.swim : -margin;
         if (boundaryInset(x, z) >= allow) return { x, z };
@@ -1008,6 +1014,7 @@ function captureMap() {
         designedNodes,
         designedRoads,
         roadSamples,
+        roadGrid,
         designedDungeons,
         heightCache
     };
@@ -1025,6 +1032,7 @@ function restoreMap(snap) {
     designedNodes = snap.designedNodes;
     designedRoads = snap.designedRoads;
     roadSamples = snap.roadSamples;
+    roadGrid = snap.roadGrid || roadGrid;
     designedDungeons = snap.designedDungeons;
     heightCache = snap.heightCache;
 }
@@ -1046,6 +1054,35 @@ export function installMaps(entries) {
         });
     }
     if (mapBook.length) activateMap(mapBook[0].id);
+}
+
+export function pushMap(mapId) {
+    if (!mapId) return function () {};
+    const prevId = activeMapId;
+    const prev = mapBook.find(entry => entry.id === prevId);
+    if (mapId !== activeMapId) {
+        const map = mapBook.find(entry => entry.id === mapId);
+        if (!map || !map.snap) return function () {};
+        restoreMap(map.snap);
+        activeMapId = map.id;
+    }
+    let done = false;
+    return function () {
+        if (done) return;
+        done = true;
+        if (activeMapId === prevId) return;
+        if (prev && prev.snap) restoreMap(prev.snap);
+        activeMapId = prevId;
+    };
+}
+
+export function withMap(mapId, fn) {
+    const pop = pushMap(mapId);
+    try {
+        return fn();
+    } finally {
+        pop();
+    }
 }
 
 export function activateMap(id) {
@@ -1084,7 +1121,8 @@ export function customMap() {
     return designedZones.length > 0;
 }
 
-export function designedZoneAt(x, z) {
+export function designedZoneAt(x, z, mapId) {
+    if (mapId && mapId !== activeMapId) return withMap(mapId, () => designedZoneAt(x, z));
     for (let i = designedZones.length - 1; i >= 0; i--) {
         const zone = designedZones[i];
         if (x < zone.minX || x > zone.maxX || z < zone.minZ || z > zone.maxZ) continue;

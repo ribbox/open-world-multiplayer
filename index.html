@@ -2847,6 +2847,7 @@
             const worldCompanions = new Map();
             const worldChests = new Map();
             let pendingNpcs = null;
+            let pendingNpcNear = null;
             let pendingCivilians = null;
             let pendingCompanions = null;
             let petHeard = false;
@@ -2898,6 +2899,10 @@
                 npcModelsReady = npcModels.size > 0;
                 try {
                     if (pendingNpcs) syncNpcs(pendingNpcs);
+                    if (pendingNpcNear && pendingNpcNear.length) {
+                        applyNpcNear(pendingNpcNear);
+                        pendingNpcNear = null;
+                    }
                     if (pendingCivilians) spawnCivilians(pendingCivilians);
                     if (pendingCompanions) syncCompanions(pendingCompanions);
                 } catch (err) {
@@ -9026,6 +9031,16 @@
                 if (selectedNpcId === id) selectNpc(null);
             }
 
+            function applyNpcNear(list) {
+                for (const state of list || []) {
+                    if (!state || state.hp <= 0) {
+                        if (state && state.id) forgetNpc(state.id);
+                        continue;
+                    }
+                    upsertNpc(state);
+                }
+            }
+
             function syncNpcs(list) {
                 pendingNpcs = list;
                 if (!npcModelsReady) return;
@@ -13186,9 +13201,15 @@
                                 pending.z = row.z;
                             }
                         }
+                    } else if (data.type === 'npcNear') {
+                        if (!npcModelsReady) pendingNpcNear = (pendingNpcNear || []).concat(data.npcs || []);
+                        else applyNpcNear(data.npcs);
                     } else if (data.type === 'npcs') {
                         syncNpcs(data.npcs || []);
                     } else if (data.type === 'npcUnload') {
+                        const drop = new Set(data.ids || []);
+                        if (pendingNpcs) pendingNpcs = pendingNpcs.filter(row => row && !drop.has(row.id));
+                        if (pendingNpcNear) pendingNpcNear = pendingNpcNear.filter(row => row && !drop.has(row.id));
                         (data.ids || []).forEach(forgetNpc);
                     } else if (data.type === 'npcHit') {
                         const entry = worldNpcs.get(data.id);
