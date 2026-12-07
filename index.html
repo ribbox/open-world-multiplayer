@@ -823,22 +823,24 @@
             background: #e2c48a; color: #2b2108; border: 0; border-radius: 4px;
             font-weight: bold; cursor: pointer; padding: 8px 12px;
         }
-        #pickFriends {
-            margin-top: 8px; padding-top: 8px;
-            border-top: 1px solid rgba(214, 176, 96, 0.28);
+        .pick-friends {
+            position: absolute; top: 1px; right: 18px; z-index: 3;
+            padding: 0 5px; font-size: 11px; line-height: 16px; color: #d5ffe4;
+            background: rgba(0, 0, 0, 0.62); border: 1px solid rgba(61, 204, 120, 0.5);
+            border-radius: 8px; cursor: default;
         }
-        #pickFriendNote { margin: 0 0 6px; font-size: 11px; color: #c9b89a; }
-        #pickFriendList .sub { color: #c9c2b4; font-size: 11px; margin: 0 0 4px; }
-        #pickFriendAdd { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
-        #pickFriendWho, #pickFriendName {
-            flex: 1 1 120px; min-width: 0; font-size: 14px; color: #f4efe4;
-            background: rgba(255,255,255,0.08); border: 1px solid rgba(214,176,96,0.35);
-            border-radius: 4px; padding: 6px 8px;
+        .pick-friends.none { color: #c9c2b4; border-color: rgba(214, 176, 96, 0.4); }
+        .pick-friend-tip {
+            display: none; position: absolute; right: 0; top: calc(100% + 4px);
+            min-width: 96px; max-width: 160px; padding: 4px 6px; text-align: left;
+            color: #f4efe4; background: rgba(8, 10, 16, 0.96);
+            border: 1px solid rgba(214, 176, 96, 0.45); border-radius: 4px;
+            font-size: 11px; line-height: 1.35; white-space: normal;
         }
-        #pickFriendAdd button {
-            background: #e2c48a; color: #2b2108; border: 0; border-radius: 4px;
-            font-weight: bold; cursor: pointer; padding: 6px 10px;
-        }
+        .pick-friend-tip span { display: block; }
+        .pick-friends:hover .pick-friend-tip,
+        .pick-friends:focus .pick-friend-tip,
+        .pick-friends.open .pick-friend-tip { display: block; }
         #mapAimTip {
             position: fixed; z-index: 30; max-width: 220px; padding: 4px 8px;
             background: rgba(8, 10, 16, 0.94); color: #fff;
@@ -1138,16 +1140,6 @@
                     <div id="pickList"></div>
                 </div>
             </div>
-            <div id="pickFriends">
-                <h2>Friends</h2>
-                <p id="pickFriendNote">Each character has their own friends. A request has to be accepted before you can see them online.</p>
-                <div id="pickFriendList"></div>
-                <form id="pickFriendAdd">
-                    <select id="pickFriendWho" aria-label="Which character is adding a friend"></select>
-                    <input id="pickFriendName" maxlength="16" placeholder="Their character name" autocomplete="off">
-                    <button type="submit">Add</button>
-                </form>
-            </div>
             <script>
                 document.getElementById('pickClasses').addEventListener('click', function (event) {
                     const button = event.target.closest('[data-class]');
@@ -1164,7 +1156,7 @@
                     }
                 } catch (err) { /* the signed-in list is filled after login */ }
                 document.getElementById('pickList').addEventListener('click', function (event) {
-                    if (event.target.closest('.pick-del, .pick-confirm, .pick-mini')) return;
+                    if (event.target.closest('.pick-del, .pick-confirm, .pick-mini, .pick-friends')) return;
                     const slot = event.target.closest('[data-id]');
                     if (!slot || !slot.dataset.id) return;
                     const note = document.getElementById('accountNote');
@@ -12999,75 +12991,44 @@
                 return keys;
             }
 
+            function friendBadge(characterId) {
+                const data = pickFriendRows.find(item => item.id === characterId);
+                const friends = (data && data.friends) || [];
+                if (!friends.length) return null;
+                const online = friends.filter(friend => friend.online);
+                const badge = document.createElement('button');
+                badge.type = 'button';
+                badge.className = 'pick-friends' + (online.length ? '' : ' none');
+                badge.textContent = online.length + '/' + friends.length;
+                badge.setAttribute('aria-label', online.length + ' of ' + friends.length + ' friends online');
+                const tip = document.createElement('span');
+                tip.className = 'pick-friend-tip';
+                if (online.length) {
+                    for (const friend of online) {
+                        const name = document.createElement('span');
+                        name.textContent = friend.name || 'Friend';
+                        tip.appendChild(name);
+                    }
+                } else tip.textContent = 'None online';
+                badge.appendChild(tip);
+                badge.addEventListener('click', (event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    const open = badge.classList.contains('open');
+                    document.querySelectorAll('.pick-friends.open').forEach(el => el.classList.remove('open'));
+                    if (!open) badge.classList.add('open');
+                });
+                return badge;
+            }
+
             function paintPickFriends() {
-                const list = document.getElementById('pickFriendList');
-                const who = document.getElementById('pickFriendWho');
-                const note = document.getElementById('pickFriendNote');
-                if (!list || !who) return;
-                const selected = who.value;
-                who.replaceChildren();
-                for (const row of roster) {
-                    const opt = document.createElement('option');
-                    opt.value = row.id;
-                    opt.textContent = row.name || 'Character';
-                    who.appendChild(opt);
-                }
-                if (selected && roster.some(row => row.id === selected)) who.value = selected;
-                who.hidden = roster.length < 2;
-                list.replaceChildren();
-                if (!roster.length) {
-                    if (note) note.textContent = 'Create a character, then add friends for that character.';
-                    return;
-                }
-                if (!pickFriendsKnown) {
-                    const wait = document.createElement('p');
-                    wait.className = 'sub';
-                    wait.textContent = 'Checking friends...';
-                    list.appendChild(wait);
-                    return;
-                }
-                for (const row of roster) {
-                    const block = document.createElement('div');
-                    block.className = 'friend-block';
-                    const title = document.createElement('h3');
-                    title.textContent = row.name || 'Character';
-                    block.appendChild(title);
-                    const data = pickFriendRows.find(item => item.id === row.id);
-                    if (!data) {
-                        const miss = document.createElement('p');
-                        miss.className = 'sub';
-                        miss.textContent = 'Enter the world with this character once to use friends.';
-                        block.appendChild(miss);
-                        list.appendChild(block);
-                        continue;
-                    }
-                    const requests = data.requests || [];
-                    const pending = data.pending || [];
-                    const friends = data.friends || [];
-                    if (!requests.length && !pending.length && !friends.length) {
-                        const empty = document.createElement('p');
-                        empty.className = 'sub';
-                        empty.textContent = 'No friends yet.';
-                        block.appendChild(empty);
-                    }
-                    for (const friend of requests) {
-                        block.appendChild(friendRowEl({ ...friend, request: true }, [
-                            miniFriendButton('Accept', () => actPickFriend({ id: row.id, otherId: friend.id, action: 'accept' })),
-                            miniFriendButton('No', () => actPickFriend({ id: row.id, otherId: friend.id, action: 'decline' }))
-                        ]));
-                    }
-                    for (const friend of pending) {
-                        block.appendChild(friendRowEl({ ...friend, pending: true }, [
-                            miniFriendButton('Cancel', () => actPickFriend({ id: row.id, otherId: friend.id, action: 'remove' }))
-                        ]));
-                    }
-                    const ordered = friends.slice().sort((a, b) => Number(b.online) - Number(a.online) || String(a.name).localeCompare(String(b.name)));
-                    for (const friend of ordered) {
-                        block.appendChild(friendRowEl(friend, [
-                            miniFriendButton('×', () => actPickFriend({ id: row.id, otherId: friend.id, action: 'remove' }))
-                        ]));
-                    }
-                    list.appendChild(block);
+                const list = document.getElementById('pickList');
+                if (!list) return;
+                for (const slot of list.querySelectorAll('.pick-slot[data-id]')) {
+                    const old = slot.querySelector('.pick-friends');
+                    if (old) old.remove();
+                    const badge = friendBadge(slot.dataset.id);
+                    if (badge) slot.appendChild(badge);
                 }
             }
 
@@ -13100,47 +13061,9 @@
                 }).catch(() => {});
             }
 
-            function actPickFriend(body) {
-                const note = document.getElementById('pickFriendNote');
-                const headers = { 'content-type': 'application/json' };
-                if (accountToken) headers.authorization = 'Bearer ' + accountToken;
-                const keys = friendKeysFor([body.id]);
-                fetch('/api/characters/friends/act', {
-                    method: 'POST',
-                    headers,
-                    body: JSON.stringify({ ...body, key: keys[body.id] || '', keys })
-                }).then(response => response.json().then(data => ({ ok: response.ok, data }))).then(({ ok, data }) => {
-                    if (!ok) {
-                        if (note) note.textContent = (data && data.error) || 'Could not update friends';
-                        return;
-                    }
-                    if (body.action === 'add') {
-                        const input = document.getElementById('pickFriendName');
-                        if (input) input.value = '';
-                    }
-                    if (note && data.note) note.textContent = data.note;
-                    const next = { id: data.id, name: data.name, friends: data.friends || [], requests: data.requests || [], pending: data.pending || [] };
-                    const index = pickFriendRows.findIndex(row => row.id === data.id);
-                    if (index >= 0) pickFriendRows[index] = next;
-                    else pickFriendRows.push(next);
-                    pickFriendsKnown = true;
-                    paintPickFriends();
-                }).catch(() => {
-                    if (note) note.textContent = 'Could not reach the server';
-                });
-            }
-
-            document.getElementById('pickFriendAdd').addEventListener('submit', (event) => {
-                event.preventDefault();
-                const id = document.getElementById('pickFriendWho').value;
-                const name = document.getElementById('pickFriendName').value.trim();
-                if (!id) return;
-                if (!name) {
-                    const note = document.getElementById('pickFriendNote');
-                    if (note) note.textContent = 'Type their character name.';
-                    return;
-                }
-                actPickFriend({ id, name, action: 'add' });
+            document.getElementById('pick').addEventListener('click', (event) => {
+                if (event.target.closest('.pick-friends')) return;
+                document.querySelectorAll('.pick-friends.open').forEach(el => el.classList.remove('open'));
             });
             document.getElementById('friendsButton').addEventListener('click', () => {
                 const panel = document.getElementById('friends');
@@ -13171,7 +13094,7 @@
                     line.className = 'pick-slot';
                     line.dataset.id = row.id || '';
                     line.addEventListener('click', (event) => {
-                        if (event.target.closest('.pick-del, .pick-confirm, .pick-mini')) return;
+                        if (event.target.closest('.pick-del, .pick-confirm, .pick-mini, .pick-friends')) return;
                         event.stopPropagation();
                         playCharacter(row.id);
                     });
@@ -13223,6 +13146,8 @@
                         typed.focus();
                     });
                     line.append(title, play, sub, del);
+                    const badge = friendBadge(row.id);
+                    if (badge) line.appendChild(badge);
                     if (!row.class) {
                         const picks = document.createElement('div');
                         picks.className = 'pick-minis';
