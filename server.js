@@ -1786,7 +1786,7 @@ function pickWander(npc) {
         return;
     }
     const angle = Math.random() * Math.PI * 2;
-    const dist = 4 + Math.random() * 14;
+    const dist = npc.pack && !npc.elite ? (1.1 + Math.random() * 1.5) : (4 + Math.random() * 14);
     const next = clampToZone(npc, npc.homeX + Math.cos(angle) * dist, npc.homeZ + Math.sin(angle) * dist);
     const clear = inSettlement(next.x, next.z) ? outsideSettlement(next.x, next.z) : next;
     npc.wanderX = clear.x;
@@ -1856,19 +1856,55 @@ let ambientSeq = 1;
 const zoneSpawns = new Map();
 let activeAreas = new Map();
 
+function packOrigin(spot, cell) {
+    if (spot) return { x: spot.x, z: spot.z };
+    const span = ZONE_SIZE - 44;
+    let x = cell.zx * ZONE_SIZE;
+    let z = cell.zz * ZONE_SIZE;
+    for (let n = 0; n < 8; n++) {
+        x = cell.zx * ZONE_SIZE + (Math.random() - 0.5) * span;
+        z = cell.zz * ZONE_SIZE + (Math.random() - 0.5) * span;
+        if (Math.hypot(x, z) > 16) break;
+    }
+    return { x, z };
+}
+
+function packPoint(origin, index, count) {
+    if (!origin || count <= 1) return origin;
+    const ang = (index / count) * Math.PI * 2;
+    const ring = count === 2 ? 1.35 : 1.9;
+    return { x: origin.x + Math.cos(ang) * ring, z: origin.z + Math.sin(ang) * ring };
+}
+
 function spawnAmbient(area) {
     withMap(area.mapId, () => {
+        const room = spawnRules(area).cap - livingInArea(area);
+        if (room <= 0) return;
+        const elite = !!(area.zone && area.zone.elite);
+        const count = elite ? 1 : Math.min(room, 1 + Math.floor(Math.random() * 5));
         const spot = area.zone ? randomInZone(area.zone) : null;
         if (area.zone && !spot) return;
         const cell = spot ? zoneAt(spot.x, spot.z) : { zx: area.zx, zz: area.zz };
-        const npc = { id: 'a' + (ambientSeq++), zx: cell.zx, zz: cell.zz, ambient: true, mapId: area.mapId || currentMapId() };
-        placeNpc(npc, spot);
-        if (area.zone) {
-            const at = designedZoneAt(npc.x, npc.z);
-            if (!at || at.id !== area.zone.id) return;
+        const origin = count > 1 ? packOrigin(spot, cell) : null;
+        const pack = count > 1 ? ('p' + ambientSeq) : '';
+        for (let i = 0; i < count; i++) {
+            const npc = {
+                id: 'a' + (ambientSeq++),
+                zx: cell.zx,
+                zz: cell.zz,
+                ambient: true,
+                pack,
+                mapId: area.mapId || currentMapId()
+            };
+            placeNpc(npc, count > 1 ? packPoint(origin, i, count) : spot);
+            if (elite) npc.pack = '';
+            if (area.zone) {
+                const at = designedZoneAt(npc.x, npc.z);
+                if (!at || at.id !== area.zone.id) continue;
+            }
+            if (!onLand(npc.x, npc.z)) continue;
+            npcs.set(npc.id, npc);
         }
-        if (!onLand(npc.x, npc.z)) return;
-        npcs.set(npc.id, npc);
     });
 }
 
@@ -5938,6 +5974,29 @@ function threatLiving(npc, row) {
 
 const THREAT_LEASH = 30;
 
+function maybeJoinPack(npc) {
+    if (!npc.pack || npc.elite || !npc.alive) return;
+    if (npc.threat && npc.threat.size) return;
+    for (const other of npcs.values()) {
+        if (other === npc || other.pack !== npc.pack || !other.alive || !other.aggroId) continue;
+        if ((other.mapId || '') !== (npc.mapId || '')) continue;
+        if ((other.dungeonId || '') !== (npc.dungeonId || '')) continue;
+        if (Math.hypot(other.x - npc.x, other.z - npc.z) > 7) continue;
+        const player = players.get(other.aggroId);
+        if (!sameFight(npc, player)) continue;
+        if (!npc.threat) npc.threat = new Map();
+        npc.threat.set(player.persistentId, {
+            id: player.persistentId,
+            name: player.name,
+            kind: 'player',
+            ownerId: '',
+            threat: 1,
+            damage: 0
+        });
+        return;
+    }
+}
+
 function threatFocus(npc) {
     if (npc.threat && npc.threat.size) {
         const ranked = [...npc.threat.values()].sort((a, b) => b.threat - a.threat || b.damage - a.damage);
@@ -6498,6 +6557,7 @@ function tickNpcs() {
             npc.aggroId = null;
             continue;
         }
+        maybeJoinPack(npc);
         const focus = threatFocus(npc);
         if (!focus) npc.aggroId = null;
         const homeX = Number.isFinite(npc.homeX) ? npc.homeX : npc.x;
@@ -9070,29 +9130,36 @@ function spawnMobsForActiveMap() {
             const along = samples[i];
             const world = dungeonWorld(dungeon, along[0], along[1]);
             const kind = NPC_KINDS[dungeon.mob] || NPC_KINDS.spider;
-            const npc = {
-                id: (mapId ? mapId + ':' : '') + 'dm-' + dungeon.id + '-' + spawned,
-                mapId,
-                dungeonId: dungeon.id,
-                pinned: true,
-                x: world.x,
-                z: world.z,
-                homeX: world.x,
-                homeZ: world.z,
-                zx: 0,
-                zz: 0,
-                kind: kind.id,
-                name: kind.name,
-                tint: kind.tint,
-                loot: kind.loot,
-                level: dungeon.level,
-                alive: true,
-                aggroId: null,
-                attackAt: 0
-            };
-            applyElite(npc, dungeon.elite, 0);
-            pickWander(npc);
-            npcs.set(npc.id, npc);
+            const count = dungeon.elite ? 1 : (1 + Math.floor(Math.random() * 5));
+            const pack = count > 1 ? ((mapId ? mapId + ':' : '') + 'dp-' + dungeon.id + '-' + spawned) : '';
+            for (let n = 0; n < count; n++) {
+                const at = packPoint(world, n, count);
+                const npc = {
+                    id: (mapId ? mapId + ':' : '') + 'dm-' + dungeon.id + '-' + spawned + (count > 1 ? '-' + n : ''),
+                    mapId,
+                    dungeonId: dungeon.id,
+                    pinned: true,
+                    pack,
+                    x: at.x,
+                    z: at.z,
+                    homeX: at.x,
+                    homeZ: at.z,
+                    zx: 0,
+                    zz: 0,
+                    kind: kind.id,
+                    name: kind.name,
+                    tint: kind.tint,
+                    loot: kind.loot,
+                    level: dungeon.level,
+                    alive: true,
+                    aggroId: null,
+                    attackAt: 0
+                };
+                applyElite(npc, dungeon.elite, 0);
+                if (npc.elite) npc.pack = '';
+                pickWander(npc);
+                npcs.set(npc.id, npc);
+            }
         }
         const end = samples[samples.length - 1];
         const endWorld = dungeonWorld(dungeon, end[0], end[1]);
