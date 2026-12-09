@@ -738,6 +738,7 @@
         }
         #pickAccount h2 { width: 100%; font-size: 12px; }
         #pickAccount input { width: 128px; padding: 3px 6px; }
+        #pickAccount #accountCode { width: 148px; letter-spacing: 0.04em; }
         #pickAccount button { padding: 3px 8px; }
         #accountNote { width: 100%; margin: 0; font-size: 11px; color: #c9b89a; }
         #pickBody { display: flex; gap: 0; align-items: stretch; min-width: 0; }
@@ -967,30 +968,58 @@
                 <h2>Same characters on another computer</h2>
                 <input id="accountName" maxlength="16" placeholder="Account" autocomplete="username">
                 <input id="accountPass" type="password" maxlength="64" placeholder="Password" autocomplete="current-password">
+                <input id="accountCode" maxlength="14" placeholder="Recovery code" autocomplete="off" hidden>
+                <input id="accountNew" type="password" maxlength="64" placeholder="New password" autocomplete="new-password" hidden>
                 <button type="submit" id="accountLogin">Log in</button>
                 <button type="button" id="accountCreate">Create account</button>
+                <button type="button" id="accountForgot">Forgot password</button>
+                <button type="button" id="accountReset" hidden>Set new password</button>
+                <button type="button" id="accountRecover" hidden>Make recovery code</button>
                 <button type="button" id="accountOut" hidden>Log out</button>
-                <p id="accountNote">Create an account here, then log in with it on the other computer.</p>
+                <p id="accountNote">Create an account here, then log in with it on the other computer. There is no email reset. A recovery code is the only way back in.</p>
             </form>
             <script>
                 (function () {
                     const form = document.getElementById('pickAccount');
                     const note = document.getElementById('accountNote');
-                    function showSignedIn(name) {
+                    function recoveryText(data) {
+                        if (data && data.recovery) return 'Save this recovery code. There is no email reset, and it will not be shown again: ' + data.recovery;
+                        return '';
+                    }
+                    function showSignedIn(name, message, recoverySet) {
                         document.getElementById('accountName').hidden = true;
                         document.getElementById('accountPass').hidden = true;
+                        document.getElementById('accountCode').hidden = true;
+                        document.getElementById('accountNew').hidden = true;
                         document.getElementById('accountLogin').hidden = true;
                         document.getElementById('accountCreate').hidden = true;
+                        document.getElementById('accountForgot').hidden = true;
+                        document.getElementById('accountReset').hidden = true;
+                        document.getElementById('accountRecover').hidden = false;
+                        document.getElementById('accountRecover').textContent = recoverySet ? 'Replace recovery code' : 'Make recovery code';
                         document.getElementById('accountOut').hidden = false;
-                        note.textContent = 'Signed in as ' + name + '. These characters are on this account.';
+                        note.textContent = message || ('Signed in as ' + name + '. These characters are on this account.');
                     }
                     function showSignedOut(message) {
                         document.getElementById('accountName').hidden = false;
                         document.getElementById('accountPass').hidden = false;
+                        document.getElementById('accountCode').hidden = true;
+                        document.getElementById('accountNew').hidden = true;
                         document.getElementById('accountLogin').hidden = false;
                         document.getElementById('accountCreate').hidden = false;
+                        document.getElementById('accountForgot').hidden = false;
+                        document.getElementById('accountReset').hidden = true;
+                        document.getElementById('accountRecover').hidden = true;
                         document.getElementById('accountOut').hidden = true;
-                        note.textContent = message || 'Create an account here, then log in with it on the other computer.';
+                        note.textContent = message || 'Create an account here, then log in with it on the other computer. There is no email reset.';
+                    }
+                    function showReset() {
+                        document.getElementById('accountCode').hidden = false;
+                        document.getElementById('accountCode').readOnly = false;
+                        document.getElementById('accountNew').hidden = false;
+                        document.getElementById('accountReset').hidden = false;
+                        document.getElementById('accountForgot').hidden = true;
+                        note.textContent = 'Enter the account, the recovery code, and a new password.';
                     }
                     function paintRoster(characters) {
                         const list = document.getElementById('pickList');
@@ -1063,7 +1092,25 @@
                         window.lastPaintedRoster = characters || [];
                     }
                     window.paintRoster = paintRoster;
-                    function send(create) {
+                    function finishAccount(result) {
+                            if (!result.ok) {
+                                note.textContent = (result.data && result.data.error) || 'Could not use that account';
+                                return;
+                            }
+                            document.getElementById('accountPass').value = '';
+                            document.getElementById('accountNew').value = '';
+                            document.getElementById('accountCode').value = '';
+                            localStorage.setItem('ow-account', result.data.token || '');
+                            localStorage.setItem('ow-account-name', result.data.name || '');
+                            const saved = recoveryText(result.data);
+                            showSignedIn(result.data.name || '', saved, true);
+                            try {
+                                if (typeof window.onAccountLogin === 'function') window.onAccountLogin(result.data);
+                                else window.pendingAccount = result.data;
+                            } catch (err) { console.error(err); }
+                            if (!document.getElementById('pickList').children.length) paintRoster(result.data.characters || []);
+                        }
+                        function send(create) {
                         const name = document.getElementById('accountName').value.trim();
                         const password = document.getElementById('accountPass').value;
                         note.textContent = create ? 'Creating account...' : 'Signing in...';
@@ -1076,33 +1123,60 @@
                             signal: control.signal
                         }).then(function (response) {
                             return response.json().then(function (data) { return { ok: response.ok, data: data }; });
-                        }).then(function (result) {
-                            if (!result.ok) {
-                                note.textContent = (result.data && result.data.error) || 'Could not use that account';
-                                return;
-                            }
-                            document.getElementById('accountPass').value = '';
-                            localStorage.setItem('ow-account', result.data.token || '');
-                            localStorage.setItem('ow-account-name', result.data.name || name);
-                            showSignedIn(result.data.name || name);
-                            try {
-                                if (typeof window.onAccountLogin === 'function') window.onAccountLogin(result.data);
-                                else window.pendingAccount = result.data;
-                            } catch (err) { console.error(err); }
-                            if (!document.getElementById('pickList').children.length) paintRoster(result.data.characters || []);
-                        }).catch(function () {
+                        }).then(finishAccount).catch(function () {
                             note.textContent = 'Could not reach the server';
                         }).finally(function () { clearTimeout(timer); });
+                    }
+                    function resetAccount() {
+                        const name = document.getElementById('accountName').value.trim();
+                        const code = document.getElementById('accountCode').value.trim();
+                        const password = document.getElementById('accountNew').value;
+                        note.textContent = 'Checking the recovery code...';
+                        fetch('/api/account/reset', {
+                            method: 'POST',
+                            headers: { 'content-type': 'application/json' },
+                            body: JSON.stringify({ name: name, code: code, password: password })
+                        }).then(function (response) {
+                            return response.json().then(function (data) { return { ok: response.ok, data: data }; });
+                        }).then(finishAccount).catch(function () {
+                            note.textContent = 'Could not reach the server';
+                        });
                     }
                     form.addEventListener('submit', function (event) {
                         event.preventDefault();
                         event.stopImmediatePropagation();
-                        send(false);
+                        if (!document.getElementById('accountReset').hidden) resetAccount();
+                        else send(false);
                     });
                     document.getElementById('accountCreate').addEventListener('click', function (event) {
                         event.preventDefault();
                         event.stopImmediatePropagation();
                         send(true);
+                    });
+                    document.getElementById('accountForgot').addEventListener('click', function () {
+                        showReset();
+                    });
+                    document.getElementById('accountReset').addEventListener('click', function () {
+                        resetAccount();
+                    });
+                    document.getElementById('accountRecover').addEventListener('click', function () {
+                        const token = localStorage.getItem('ow-account') || '';
+                        if (!token) return;
+                        note.textContent = 'Making a recovery code...';
+                        fetch('/api/account/recovery', {
+                            method: 'POST',
+                            headers: { authorization: 'Bearer ' + token }
+                        }).then(function (response) {
+                            return response.json().then(function (data) { return { ok: response.ok, data: data }; });
+                        }).then(function (result) {
+                            if (!result.ok) {
+                                note.textContent = (result.data && result.data.error) || 'Log in again';
+                                return;
+                            }
+                            showSignedIn(localStorage.getItem('ow-account-name') || '', recoveryText(result.data), true);
+                        }).catch(function () {
+                            note.textContent = 'Could not reach the server';
+                        });
                     });
                     document.getElementById('accountOut').addEventListener('click', function () {
                         localStorage.removeItem('ow-account');
@@ -2225,17 +2299,24 @@
                 localStorage.setItem('ow-roster', JSON.stringify(roster));
                 if (typeof renderPick === 'function') renderPick();
             }
-            function showAccount(name, note) {
+            function showAccount(name, note, recoverySet) {
                 accountName = name || '';
                 const signed = !!accountToken && !!accountName;
                 document.getElementById('accountName').hidden = signed;
                 document.getElementById('accountPass').hidden = signed;
+                document.getElementById('accountCode').hidden = true;
+                document.getElementById('accountNew').hidden = true;
                 document.getElementById('accountLogin').hidden = signed;
                 document.getElementById('accountCreate').hidden = signed;
+                document.getElementById('accountForgot').hidden = signed;
+                document.getElementById('accountReset').hidden = true;
+                const recover = document.getElementById('accountRecover');
+                recover.hidden = !signed;
+                if (signed) recover.textContent = recoverySet ? 'Replace recovery code' : 'Make recovery code';
                 document.getElementById('accountOut').hidden = !signed;
                 document.getElementById('accountNote').textContent = note || (signed
                     ? 'Signed in as ' + accountName + '. These characters are on this account.'
-                    : 'Create an account here, then log in with it on the other computer.');
+                    : 'Create an account here, then log in with it on the other computer. There is no email reset.');
             }
             function useAccount(data) {
                 accountToken = data.token || accountToken;
@@ -2244,7 +2325,8 @@
                 localStorage.setItem('ow-account-name', accountName);
                 accountReady = true;
                 if (Array.isArray(data.characters)) adoptRoster(data.characters);
-                showAccount(accountName);
+                const saved = data.recovery ? 'Save this recovery code. There is no email reset, and it will not be shown again: ' + data.recovery : '';
+                showAccount(accountName, saved, !!(data.recovery || data.recoverySet));
             }
             window.onAccountLogin = function (data) { useAccount(data); };
             window.onAccountLogout = function () {
@@ -13574,7 +13656,7 @@
                         }
                         accountReady = true;
                         if (Array.isArray(data.characters)) adoptRoster(data.characters);
-                        showAccount(data.name);
+                        showAccount(data.name, '', !!data.recoverySet);
                     })
                     .catch(() => {});
             }

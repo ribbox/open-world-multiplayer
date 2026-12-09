@@ -5,7 +5,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
-import { chunkResources, zoneAt, zoneNpc, zoneCamp, zoneCampPlan, campSpot, campOffset, zoneInWorld, clampWorld, sellPrice, fogCellsAround, terrainHeight, designedZoneAt, listDesignedZones, listRoads, applyWorldConfig, installMaps, activateMap, currentMapId, mapBriefs, worldShape, boundaryInset, blocksClimb, swimTooFar, customMap, waterAt, ZONE_SIZE, WORLD_RADIUS, CITY_RADIUS, listDungeons, dungeonById, dungeonWorld, dungeonClamp, dungeonBlocked, dungeonTravel, zoneNameOnMap, sanitizeMobThemes, pushMap, withMap } from './worldgen.js';
+import { chunkResources, zoneAt, zoneNpc, zoneCamp, zoneCampPlan, campSpot, campOffset, zoneInWorld, clampWorld, sellPrice, fogCellsAround, terrainHeight, designedZoneAt, listDesignedZones, listRoads, applyWorldConfig, installMaps, activateMap, currentMapId, mapBriefs, worldShape, boundaryInset, blocksClimb, swimTooFar, customMap, waterAt, ZONE_SIZE, WORLD_RADIUS, CITY_RADIUS, listDungeons, dungeonById, dungeonWorld, dungeonClamp, dungeonBlocked, dungeonTravel, zoneNameOnMap, sanitizeMobThemes, pushMap, withMap, cleanEdge } from './worldgen.js';
 import { defaultIconName, iconKeyFromChoice } from './icons.js';
 import { buildWorkbook, readWorkbook, spreadsheetUrl, clipboardSheets } from './sheets.js';
 
@@ -8554,7 +8554,7 @@ function sanitizeBounds(input) {
         swim: clampNum(src.swim, 14, 4, 40),
         maxSlope: clampFloat(src.maxSlope, 0.7, 0.3, 1.4),
         points: closed ? points : [],
-        edges: closed ? points.map((_, index) => (src.edges && src.edges[index] === 'organic' ? 'organic' : 'line')) : []
+        edges: closed ? points.map((_, index) => cleanEdge(src.edges && src.edges[index])) : []
     };
 }
 
@@ -8615,7 +8615,7 @@ function sanitizeRoads(input) {
         const points = (Array.isArray(raw.points) ? raw.points : []).slice(0, 24).map(point => [Math.round(Number(point[0])), Math.round(Number(point[1]))]).filter(point => Number.isFinite(point[0]) && Number.isFinite(point[1]));
         if (points.length < 2) continue;
         const edges = [];
-        for (let i = 0; i < points.length - 1; i++) edges.push(raw.edges && raw.edges[i] === 'organic' ? 'organic' : 'line');
+        for (let i = 0; i < points.length - 1; i++) edges.push(cleanEdge(raw.edges && raw.edges[i]));
         out.push({ id, points, edges });
     }
     return out;
@@ -8637,7 +8637,7 @@ function sanitizeDungeons(input) {
         const pz = Number(raw.portal && raw.portal.z);
         if (!Number.isFinite(px) || !Number.isFinite(pz)) continue;
         const edges = [];
-        for (let i = 0; i < points.length - 1; i++) edges.push(raw.edges && raw.edges[i] === 'organic' ? 'organic' : 'line');
+        for (let i = 0; i < points.length - 1; i++) edges.push(cleanEdge(raw.edges && raw.edges[i]));
         const props = [];
         for (const prop of (Array.isArray(raw.props) ? raw.props : []).slice(0, 80)) {
             const x = Number(prop.x);
@@ -9688,6 +9688,46 @@ function hashPassword(password, salt) {
     return crypto.scryptSync(String(password), salt, 32).toString('hex');
 }
 
+const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const resetFails = new Map();
+
+function makeRecoveryCode() {
+    const bytes = crypto.randomBytes(12);
+    let raw = '';
+    for (let i = 0; i < 12; i++) raw += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
+    return raw.slice(0, 4) + '-' + raw.slice(4, 8) + '-' + raw.slice(8, 12);
+}
+
+function normalizeRecovery(value) {
+    const raw = String(value || '').toUpperCase().replace(/[^A-Z2-9]/g, '');
+    return /^[A-Z2-9]{12}$/.test(raw) ? raw : '';
+}
+
+function setRecovery(account) {
+    const code = makeRecoveryCode();
+    account.recoverySalt = crypto.randomBytes(16).toString('hex');
+    account.recoveryHash = hashPassword(normalizeRecovery(code), account.recoverySalt);
+    return code;
+}
+
+function resetBlocked(key) {
+    const row = resetFails.get(key);
+    if (!row) return false;
+    if (row.until > Date.now()) return true;
+    if (row.until) resetFails.delete(key);
+    return false;
+}
+
+function resetMiss(key) {
+    const row = resetFails.get(key) || { n: 0, until: 0 };
+    row.n += 1;
+    if (row.n >= 8) {
+        row.until = Date.now() + 15 * 60 * 1000;
+        row.n = 0;
+    }
+    resetFails.set(key, row);
+}
+
 function sameSecret(leftHex, rightHex) {
     const left = Buffer.from(String(leftHex || ''), 'hex');
     const right = Buffer.from(String(rightHex || ''), 'hex');
@@ -9808,6 +9848,7 @@ app.post('/api/account', (req, res) => {
         return;
     }
     let account = save.accounts[key];
+    let recovery = '';
     if (req.body && req.body.create) {
         if (account) {
             res.status(409).json({ error: 'That account already exists. Log in instead.' });
@@ -9815,6 +9856,7 @@ app.post('/api/account', (req, res) => {
         }
         const salt = crypto.randomBytes(16).toString('hex');
         account = { name: key, salt, hash: hashPassword(password, salt), tokens: [], characters: [] };
+        recovery = setRecovery(account);
         save.accounts[key] = account;
     } else if (!account || !sameSecret(hashPassword(password, account.salt), account.hash)) {
         res.status(401).json({ error: 'Wrong account or password' });
@@ -9824,7 +9866,60 @@ app.post('/api/account', (req, res) => {
     account.tokens = [token, ...(account.tokens || []).filter(item => item !== token)].slice(0, 6);
     claimRoster(account, key, req.body && req.body.characters, false);
     scheduleSave();
-    res.json({ ok: true, token, name: account.name, characters: account.characters });
+    res.json({
+        ok: true,
+        token,
+        name: account.name,
+        characters: account.characters,
+        recovery: recovery || undefined,
+        recoverySet: !!account.recoveryHash
+    });
+});
+
+app.post('/api/account/reset', (req, res) => {
+    const name = String((req.body && req.body.name) || '').trim();
+    const key = accountKey(name);
+    const password = String((req.body && req.body.password) || '');
+    if (!/^[a-z0-9]{3,16}$/.test(key)) {
+        res.status(400).json({ error: 'Use 3 to 16 letters or numbers' });
+        return;
+    }
+    if (password.length < 4 || password.length > 64) {
+        res.status(400).json({ error: 'Password needs at least 4 characters' });
+        return;
+    }
+    if (resetBlocked(key)) {
+        res.status(429).json({ error: 'Too many tries. Wait a few minutes.' });
+        return;
+    }
+    const code = normalizeRecovery(req.body && req.body.code);
+    const account = save.accounts[key];
+    const hash = account && code && account.recoveryHash && account.recoverySalt ? hashPassword(code, account.recoverySalt) : '';
+    if (!account || !hash || !sameSecret(hash, account.recoveryHash)) {
+        resetMiss(key);
+        res.status(401).json({ error: 'Wrong account or recovery code' });
+        return;
+    }
+    resetFails.delete(key);
+    account.salt = crypto.randomBytes(16).toString('hex');
+    account.hash = hashPassword(password, account.salt);
+    account.tokens = [];
+    const recovery = setRecovery(account);
+    const token = crypto.randomBytes(18).toString('hex');
+    account.tokens = [token];
+    scheduleSave();
+    res.json({ ok: true, token, name: account.name, characters: account.characters || [], recovery, recoverySet: true });
+});
+
+app.post('/api/account/recovery', (req, res) => {
+    const account = accountFromToken(req);
+    if (!account) {
+        res.status(401).json({ error: 'Log in again' });
+        return;
+    }
+    const recovery = setRecovery(account);
+    scheduleSave();
+    res.json({ ok: true, recovery, recoverySet: true });
 });
 
 app.get('/api/account', (req, res) => {
@@ -9834,7 +9929,7 @@ app.get('/api/account', (req, res) => {
         return;
     }
     account.characters = cleanAccountRoster(account.characters);
-    res.json({ ok: true, name: account.name, characters: account.characters });
+    res.json({ ok: true, name: account.name, characters: account.characters, recoverySet: !!account.recoveryHash });
 });
 
 app.post('/api/account/roster', (req, res) => {

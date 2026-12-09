@@ -75,7 +75,7 @@
                 <button type="button" id="tabGrips">Holds</button>
             </div>
             <div id="panelMap">
-                <p>Drag the map to move it, and scroll to zoom. Draw a zone or the world edge. A zone that crosses the coast is cut back to the shoreline. Chop tree and Mine rock can be gathered. Tree and Rock are scenery and cannot. Place a camp, then choose its buildings. Every camp has an innkeeper. Mark one camp as the travel inn. Only that inn can send players to another map. Shop, trainer, quest giver, and market broker are optional. A market broker opens the market board. The Road tool connects two camps. Click the first camp, add bends if you need them, click the next camp, then Finish outline. Straight or organic applies to each new stretch. Erase removes the single tree, rock, herb, or camp you click. Undo takes back the last change.</p>
+                <p>Drag the map to move it, and scroll to zoom. Draw a zone or the world edge. A zone that crosses the coast is cut back to the shoreline. Chop tree and Mine rock can be gathered. Tree and Rock are scenery and cannot. Place a camp, then choose its buildings. Every camp has an innkeeper. Mark one camp as the travel inn. Only that inn can send players to another map. Shop, trainer, quest giver, and market broker are optional. A market broker opens the market board. The Road tool connects two camps. Click the first camp, add bends if you need them, click the next camp, then Finish outline. Straight or organic applies to each new stretch. Click Organic again to pick the next bend. Select a finished side, road, or dungeon stretch to cycle through them. Erase removes the single tree, rock, herb, or camp you click. Undo takes back the last change.</p>
                 <div class="row">
                     <button type="button" id="editZones" class="on">Zones</button>
                     <button type="button" id="editBounds">World edge</button>
@@ -157,7 +157,7 @@
                 <div id="questForm"></div>
             </div>
             <div id="panelDungeons" hidden>
-                <p>A dungeon is a cave. Players stay on the path you draw; the cavern around it steps up, then opens wider and taller. Place its portal on the world map. Draw the route on the route map: the first point is the entrance inside, the last point is the end. Rocks, roots, and pillars sit on the edge and block the path. Quests marked with this dungeon are finished inside and handed in to the end NPC.</p>
+                <p>A dungeon is a cave. Players stay on the path you draw; the cavern around it steps up, then opens wider and taller. Place its portal on the world map. Draw the route on the route map: the first point is the entrance inside, the last point is the end. Select a stretch and click it to cycle straight, left and right bows, a wide bow, an S, and a late bend. None of those hook back on themselves. Rocks, roots, and pillars sit on the edge and block the path. Quests marked with this dungeon are finished inside and handed in to the end NPC.</p>
                 <button type="button" id="addDungeon">New dungeon</button>
                 <div id="dungeonList"></div>
                 <div id="dungeonForm"></div>
@@ -207,7 +207,7 @@
         </div>
     </div>
     <script type="module">
-        import { WORLD_RADIUS, ZONE_SIZE, worldBounds, curvePoints, segmentCurve, polygonIntersection, downsampleRing, DUNGEON_HALF, applyWorldConfig, zoneName, zoneNpc, zoneCamp, boundaryInset, waterAt, ZONE_THEMES, DEFAULT_MOB_THEMES, themeOf, sanitizeMobThemes } from './worldgen.js';
+        import { WORLD_RADIUS, ZONE_SIZE, worldBounds, curvePoints, segmentCurve, polygonIntersection, downsampleRing, DUNGEON_HALF, applyWorldConfig, zoneName, zoneNpc, zoneCamp, boundaryInset, waterAt, ZONE_THEMES, DEFAULT_MOB_THEMES, themeOf, sanitizeMobThemes, nextEdge, cleanEdge, edgeLabel } from './worldgen.js';
         import { applyQuestPlaces } from './sheets.js';
         import * as THREE from 'three';
         import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -946,10 +946,10 @@
             }
             return best;
         }
-        function nearestOpenEdge(points, edges, x, z) {
+        function nearestOpenEdge(points, edges, x, z, limit) {
             if (!points || points.length < 2) return -1;
             let best = -1;
-            let dist = 6;
+            let dist = limit || 6;
             for (let i = 0; i < points.length - 1; i++) {
                 const part = segmentCurve(points[i], points[i + 1], edges && edges[i]);
                 for (let s = 1; s < part.length; s++) {
@@ -1134,12 +1134,19 @@
             note('Drawing the world edge. Straight or organic applies to the next side.');
         });
         function setEdgeMode(mode) {
-            edgeMode = mode;
-            document.getElementById('edgeLine').classList.toggle('on', mode === 'line');
-            document.getElementById('edgeOrganic').classList.toggle('on', mode === 'organic');
+            edgeMode = cleanEdge(mode);
+            const organic = edgeMode !== 'line';
+            document.getElementById('edgeLine').classList.toggle('on', !organic);
+            const button = document.getElementById('edgeOrganic');
+            button.classList.toggle('on', organic);
+            button.textContent = organic ? edgeLabel(edgeMode) : 'Organic';
         }
         document.getElementById('edgeLine').addEventListener('click', () => setEdgeMode('line'));
-        document.getElementById('edgeOrganic').addEventListener('click', () => setEdgeMode('organic'));
+        document.getElementById('edgeOrganic').addEventListener('click', () => {
+            const current = cleanEdge(edgeMode);
+            setEdgeMode(current === 'line' || current === 'organic:6' ? 'organic:1' : nextEdge(current));
+            note('Next stretch: ' + edgeLabel(edgeMode) + '. Click Organic again for another bend.');
+        });
         document.getElementById('deleteZone').addEventListener('click', () => {
             if (selected < 0) return;
             remember();
@@ -1282,7 +1289,7 @@
                 if (draft.length) draftEdges.push(edgeMode);
                 draft.push(point);
                 draw();
-                note(draft.length + ' points. The newest side is ' + (edgeMode === 'organic' ? 'organic' : 'straight') + '.');
+                note(draft.length + ' points. The newest side is ' + edgeLabel(edgeMode) + '.');
                 return;
             }
             if (tool === 'road') {
@@ -1303,11 +1310,23 @@
                     const vertex = nearest(outline.points, spot.x, spot.z, 10);
                     if (edge >= 0 && vertex < 0) {
                         remember();
-                        outline.edges[edge] = outline.edges[edge] === 'organic' ? 'line' : 'organic';
-                        note(outline.edges[edge] === 'organic' ? 'Organic side' : 'Straight side');
+                        outline.edges[edge] = nextEdge(outline.edges[edge]);
+                        note(edgeLabel(outline.edges[edge]));
                         draw();
                         return;
                     }
+                }
+                const roads = Array.isArray(config.roads) ? config.roads : [];
+                for (const road of roads) {
+                    if (!road.points || road.points.length < 2) continue;
+                    if (!road.edges || road.edges.length !== road.points.length - 1) road.edges = road.points.slice(1).map(() => 'line');
+                    const roadEdge = nearestOpenEdge(road.points, road.edges, spot.x, spot.z, 14);
+                    if (roadEdge < 0) continue;
+                    remember();
+                    road.edges[roadEdge] = nextEdge(road.edges[roadEdge]);
+                    note(edgeLabel(road.edges[roadEdge]) + ' road');
+                    draw();
+                    return;
                 }
                 if (drawing === 'zone') {
                     selected = config.zones.findIndex(entry => inside(spot.x, spot.z, outlineSamples(entry.points, entry.edges)));
@@ -1485,8 +1504,8 @@
                 const edge = nearestOpenEdge(dungeon.points, dungeon.edges, spot.x, spot.z);
                 if (edge >= 0) {
                     remember();
-                    dungeon.edges[edge] = dungeon.edges[edge] === 'organic' ? 'line' : 'organic';
-                    note(dungeon.edges[edge] === 'organic' ? 'Organic stretch' : 'Straight stretch');
+                    dungeon.edges[edge] = nextEdge(dungeon.edges[edge]);
+                    note(edgeLabel(dungeon.edges[edge]));
                     draw();
                 }
                 return;

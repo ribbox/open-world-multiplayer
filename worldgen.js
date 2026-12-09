@@ -375,21 +375,53 @@ export function groundThemeAt(x, z) {
 
 export const WORLD_RADIUS = 4;
 
-function organicAt(a, b, t) {
+export function cleanEdge(style) {
+    if (style === 'organic') return 'organic:1';
+    const match = /^organic:([1-6])$/.exec(String(style || ''));
+    return match ? 'organic:' + match[1] : 'line';
+}
+
+export function nextEdge(style) {
+    const order = ['line', 'organic:1', 'organic:2', 'organic:3', 'organic:4', 'organic:5', 'organic:6'];
+    const current = cleanEdge(style);
+    return order[(order.indexOf(current) + 1) % order.length];
+}
+
+export function edgeLabel(style) {
+    const names = {
+        line: 'Straight',
+        'organic:1': 'Gentle bow left',
+        'organic:2': 'Gentle bow right',
+        'organic:3': 'Wide bow left',
+        'organic:4': 'Wide bow right',
+        'organic:5': 'S bend',
+        'organic:6': 'Late bend'
+    };
+    return names[cleanEdge(style)] || 'Straight';
+}
+
+function organicAt(a, b, t, variant) {
     const dx = b[0] - a[0];
     const dz = b[1] - a[1];
     const len = Math.hypot(dx, dz) || 1;
     const px = -dz / len;
     const pz = dx / len;
-    const sign = ((Math.round(a[0] * 0.17 + b[1]) ^ Math.round(a[1] - b[0])) & 1) ? 1 : -1;
-    const bow = Math.sin(t * Math.PI) * len * 0.22 + Math.sin(t * Math.PI * 3) * len * 0.06;
-    return [a[0] + dx * t + px * bow * sign, a[1] + dz * t + pz * bow * sign];
+    const wave = Math.sin(t * Math.PI);
+    let bow = wave * 0.1;
+    if (variant === 2) bow = wave * -0.1;
+    else if (variant === 3) bow = wave * 0.16;
+    else if (variant === 4) bow = wave * -0.16;
+    else if (variant === 5) bow = Math.sin(t * Math.PI * 2) * 0.09;
+    else if (variant === 6) bow = wave * (0.04 + 0.12 * t);
+    return [a[0] + dx * t + px * bow * len, a[1] + dz * t + pz * bow * len];
 }
 
 export function segmentCurve(a, b, style) {
-    if (style !== 'organic') return [a, b];
+    const edge = cleanEdge(style);
+    if (edge === 'line') return [a, b];
+    const variant = Number(edge.slice('organic:'.length));
     const points = [];
-    for (let step = 0; step <= 8; step++) points.push(organicAt(a, b, step / 8));
+    for (let step = 0; step <= 12; step++) points.push(organicAt(a, b, step / 12, variant));
     return points;
 }
 
@@ -912,7 +944,7 @@ export function applyWorldConfig(config) {
     const rawPoints = Array.isArray(bounds.points) ? bounds.points : [];
     shape.points = rawPoints.slice(0, 80).map(point => [Number(point[0]), Number(point[1])]).filter(point => Number.isFinite(point[0]) && Number.isFinite(point[1]));
     if (shape.points.length < 3) shape.points = [];
-    shape.edges = shape.points.map((_, index) => (bounds.edges && bounds.edges[index] === 'organic' ? 'organic' : 'line'));
+    shape.edges = shape.points.map((_, index) => cleanEdge(bounds.edges && bounds.edges[index]));
     shape.samples = shape.points.length >= 3 ? curvePoints(shape.points, shape.edges, true) : null;
     designedZones = [];
     designedNodes = [];
@@ -921,7 +953,7 @@ export function applyWorldConfig(config) {
     for (const zone of zones.slice(0, 24)) {
         const points = (Array.isArray(zone.points) ? zone.points : []).slice(0, 80).map(point => [Number(point[0]), Number(point[1])]).filter(point => Number.isFinite(point[0]) && Number.isFinite(point[1]));
         if (points.length < 3) continue;
-        const edges = points.map((_, index) => (zone.edges && zone.edges[index] === 'organic' ? 'organic' : 'line'));
+        const edges = points.map((_, index) => cleanEdge(zone.edges && zone.edges[index]));
         const entry = {
             id: String(zone.id || ('zone-' + designedZones.length)).slice(0, 24),
             name: String(zone.name || 'Zone').slice(0, 32),
@@ -985,7 +1017,7 @@ export function applyWorldConfig(config) {
         const points = (Array.isArray(road.points) ? road.points : []).slice(0, 24).map(point => [Number(point[0]), Number(point[1])]).filter(point => Number.isFinite(point[0]) && Number.isFinite(point[1]));
         if (points.length < 2) continue;
         const edges = [];
-        for (let i = 0; i < points.length - 1; i++) edges.push(road.edges && road.edges[i] === 'organic' ? 'organic' : 'line');
+        for (let i = 0; i < points.length - 1; i++) edges.push(cleanEdge(road.edges && road.edges[i]));
         designedRoads.push({
             id: String(road.id || ('road-' + designedRoads.length)).slice(0, 24),
             points,
@@ -1380,7 +1412,7 @@ function loadDungeons(config) {
         const pz = Number(raw.portal && raw.portal.z);
         if (!Number.isFinite(px) || !Number.isFinite(pz)) continue;
         const edges = [];
-        for (let i = 0; i < points.length - 1; i++) edges.push(raw.edges && raw.edges[i] === 'organic' ? 'organic' : 'line');
+        for (let i = 0; i < points.length - 1; i++) edges.push(cleanEdge(raw.edges && raw.edges[i]));
         const props = [];
         for (const prop of (Array.isArray(raw.props) ? raw.props : []).slice(0, 80)) {
             const x = Number(prop.x);
