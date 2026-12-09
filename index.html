@@ -6928,7 +6928,9 @@
             }
 
             let activeCave = null;
-            const CAVE_HEIGHT = 9;
+            const CAVE_STEP = 1.35;
+            const CAVE_SHELL = 11.4;
+            const CAVE_HEIGHT = 14.2;
             let dungeonRoot = null;
             let portalRoot = null;
             const portalSwirls = [];
@@ -6936,14 +6938,16 @@
             const dungeonRayMeshes = [];
             const dungeonColliders = [];
 
-            function setCaveLook(on) {
+            function setCaveLook(on, look) {
                 if (on) {
-                    scene.fog = new THREE.Fog(0x141018, 14, 58);
-                    scene.background = new THREE.Color(0x141018);
-                    renderer.setClearColor(0x141018, 1);
-                    ambientLight.intensity = 0.28;
-                    directionalLight.intensity = 0.15;
-                    caveLamp.intensity = 1.7;
+                    const fog = look && look.fog != null ? look.fog : 0x141018;
+                    scene.fog = new THREE.Fog(fog, 18, 86);
+                    scene.background = new THREE.Color(fog);
+                    renderer.setClearColor(fog, 1);
+                    ambientLight.intensity = 0.42;
+                    directionalLight.intensity = 0.12;
+                    caveLamp.intensity = 1.35;
+                    caveLamp.color.setHex(look && look.light != null ? look.light : 0xffc080);
                 } else {
                     scene.fog = new THREE.Fog(0x87CEEB, drawPreset().fogNear, drawPreset().fogFar);
                     scene.background = new THREE.Color(0x87CEEB);
@@ -6951,6 +6955,7 @@
                     ambientLight.intensity = 0.7;
                     directionalLight.intensity = 0.9;
                     caveLamp.intensity = 0;
+                    caveLamp.color.setHex(0xffc080);
                 }
             }
 
@@ -6979,7 +6984,7 @@
                 }
             }
 
-            function ribbonGeo(pts, half, y, side, ny) {
+            function caveFrames(pts, half) {
                 const frames = [];
                 for (let i = 0; i < pts.length; i++) {
                     const p0 = pts[Math.max(0, i - 1)];
@@ -7011,6 +7016,12 @@
                         rx: p1[0] - mx * w, rz: p1[1] - mz * w
                     });
                 }
+                return frames;
+            }
+
+            function ribbonGeo(pts, half, y, side, ny, yBase) {
+                const frames = caveFrames(pts, half);
+                const base = yBase || 0;
                 const positions = [];
                 const normals = [];
                 const indices = [];
@@ -7021,15 +7032,39 @@
                         positions.push(edge.lx, y, edge.lz, edge.rx, y, edge.rz);
                         normals.push(0, up, 0, 0, up, 0);
                     } else if (side < 0) {
-                        positions.push(edge.lx, 0, edge.lz, edge.lx, y, edge.lz);
+                        positions.push(edge.lx, base, edge.lz, edge.lx, y, edge.lz);
                         normals.push(edge.lx - pts[i][0], 0, edge.lz - pts[i][1], edge.lx - pts[i][0], 0, edge.lz - pts[i][1]);
                     } else {
-                        positions.push(edge.rx, 0, edge.rz, edge.rx, y, edge.rz);
+                        positions.push(edge.rx, base, edge.rz, edge.rx, y, edge.rz);
                         normals.push(edge.rx - pts[i][0], 0, edge.rz - pts[i][1], edge.rx - pts[i][0], 0, edge.rz - pts[i][1]);
                     }
                     if (i > 0) {
                         const a = (i - 1) * 2;
                         indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+                    }
+                }
+                const geo = new THREE.BufferGeometry();
+                geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+                geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+                geo.setIndex(indices);
+                return geo;
+            }
+
+            function shelfGeo(pts, inner, outer, y) {
+                const a = caveFrames(pts, inner);
+                const b = caveFrames(pts, outer);
+                const positions = [];
+                const normals = [];
+                const indices = [];
+                for (let i = 0; i < a.length; i++) {
+                    positions.push(a[i].lx, y, a[i].lz, b[i].lx, y, b[i].lz);
+                    positions.push(a[i].rx, y, a[i].rz, b[i].rx, y, b[i].rz);
+                    normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+                    if (i > 0) {
+                        const left = (i - 1) * 4;
+                        const right = left + 2;
+                        indices.push(left, left + 4, left + 1, left + 1, left + 4, left + 5);
+                        indices.push(right, right + 4, right + 1, right + 1, right + 4, right + 5);
                     }
                 }
                 const geo = new THREE.BufferGeometry();
@@ -7138,17 +7173,17 @@
                 return group;
             }
 
-            function caveCap(half, height, door) {
+            function caveCap(half, height, door, color) {
                 const group = new THREE.Group();
-                const mat = new THREE.MeshLambertMaterial({ color: 0x2c2636, side: THREE.DoubleSide });
+                const mat = new THREE.MeshLambertMaterial({ color: color == null ? 0x2c2636 : color, side: THREE.DoubleSide });
                 if (!door) {
                     const slab = new THREE.Mesh(new THREE.BoxGeometry(half * 2 + 0.5, height, 0.45), mat);
                     slab.position.set(0, height * 0.5, 1.05);
                     group.add(slab);
                     return group;
                 }
-                const doorHalf = 1.34;
-                const doorTop = 3.08;
+                const doorHalf = Math.min(half - 0.8, Math.max(1.34, DUNGEON_HALF - 0.4));
+                const doorTop = 3.2;
                 const topH = Math.max(0.4, height - doorTop);
                 const top = new THREE.Mesh(new THREE.BoxGeometry(half * 2 + 0.5, topH, 0.4), mat);
                 top.position.set(0, doorTop + topH * 0.5, 0.28);
@@ -7168,6 +7203,168 @@
                 return Math.hypot(held.x - x, held.z - z) <= 0.25;
             }
 
+            function caveLook(mob) {
+                const looks = {
+                    spider: { path: 0x3d4634, track: 0x2a3324, shelf: 0x31382a, wall: 0x243028, ceil: 0x1a241c, fog: 0x101610, light: 0xc6e89a, accent: 0x2f8f55, dark: 0x142016, motif: 'web' },
+                    wolf: { path: 0x534a3e, track: 0x3a342c, shelf: 0x403a34, wall: 0x555c64, ceil: 0x2c3136, fog: 0x121418, light: 0xe4dcc8, accent: 0xc8c2b4, dark: 0x2a2e32, motif: 'den' },
+                    boar: { path: 0x6a5238, track: 0x4a341e, shelf: 0x463628, wall: 0x5a4030, ceil: 0x2e2418, fog: 0x16110c, light: 0xffc088, accent: 0x7a4e28, dark: 0x2a1c12, motif: 'wallow' },
+                    bandit: { path: 0x64543a, track: 0x4a3824, shelf: 0x3e342c, wall: 0x4e4034, ceil: 0x2a221c, fog: 0x140e0c, light: 0xffaa55, accent: 0xa33b2a, dark: 0x241810, motif: 'camp' },
+                    ogre: { path: 0x5a4632, track: 0x3a2c1c, shelf: 0x3e3226, wall: 0x6a5340, ceil: 0x2a2016, fog: 0x140e0a, light: 0xff8840, accent: 0x8a5a32, dark: 0x24180e, motif: 'brute' },
+                    wisp: { path: 0x2e4442, track: 0x1a3030, shelf: 0x243836, wall: 0x2a4442, ceil: 0x142826, fog: 0x0c1818, light: 0x8ae8ff, accent: 0x5ec8e0, dark: 0x102220, motif: 'fen' },
+                    knight: { path: 0x7a746c, track: 0x5c564e, shelf: 0x4e4a44, wall: 0x68645e, ceil: 0x3a3834, fog: 0x12110e, light: 0xffe2a8, accent: 0xd2cdc4, dark: 0x2e2c28, motif: 'vault' },
+                    cultist: { path: 0x342c3c, track: 0x221c28, shelf: 0x2a2230, wall: 0x342838, ceil: 0x180e1c, fog: 0x100814, light: 0xd090ff, accent: 0x9b59b6, dark: 0x140c18, motif: 'rite' }
+                };
+                return looks[mob] || looks.spider;
+            }
+
+            function caveMarks(pts, step) {
+                const marks = [];
+                if (pts.length < 2) return marks;
+                let left = step * 0.65;
+                for (let i = 1; i < pts.length; i++) {
+                    let ax = pts[i - 1][0];
+                    let az = pts[i - 1][1];
+                    const bx = pts[i][0];
+                    const bz = pts[i][1];
+                    let remain = Math.hypot(bx - ax, bz - az);
+                    if (remain < 1e-4) continue;
+                    const dx = (bx - ax) / remain;
+                    const dz = (bz - az) / remain;
+                    while (remain > left) {
+                        ax += dx * left;
+                        az += dz * left;
+                        remain -= left;
+                        marks.push({ x: ax, z: az, dx, dz, nx: -dz, nz: dx });
+                        left = step;
+                        if (marks.length >= 64) return marks;
+                    }
+                    left -= remain;
+                }
+                return marks;
+            }
+
+            function dressCave(pts, look) {
+                const group = new THREE.Group();
+                const stone = new THREE.MeshLambertMaterial({ color: look.wall });
+                const accent = new THREE.MeshLambertMaterial({ color: look.accent });
+                const dark = new THREE.MeshLambertMaterial({ color: look.dark });
+                const glow = new THREE.MeshLambertMaterial({ color: look.light, emissive: look.accent, emissiveIntensity: 0.35 });
+                const silk = new THREE.MeshLambertMaterial({ color: 0xd8d4c8, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false });
+                let extraLights = 0;
+                const marks = caveMarks(pts, 7.5);
+                for (let i = 0; i < marks.length; i++) {
+                    const mark = marks[i];
+                    const side = i % 2 ? 1 : -1;
+                    const shelfAt = DUNGEON_HALF + 1.7 + (i % 4) * 1.2;
+                    const sx = mark.x + mark.nx * side * shelfAt;
+                    const sz = mark.z + mark.nz * side * shelfAt;
+                    if (i % 2 === 0) {
+                        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.5 + (i % 3) * 0.22), stone);
+                        rock.position.set(sx, CAVE_STEP + 0.42, sz);
+                        rock.rotation.set(i * 0.4, i * 0.7, 0);
+                        group.add(rock);
+                    }
+                    const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.2 + (i % 3) * 0.08, 1.2 + (i % 4) * 0.5, 5), stone);
+                    tooth.rotation.x = Math.PI;
+                    tooth.position.set(mark.x + mark.nx * side * (DUNGEON_HALF + 2.6), CAVE_HEIGHT - 0.1, mark.z + mark.nz * side * (DUNGEON_HALF + 2.6));
+                    group.add(tooth);
+                    const bulge = new THREE.Mesh(new THREE.DodecahedronGeometry(0.65 + (i % 3) * 0.28), i % 3 === 0 ? dark : stone);
+                    bulge.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.2), CAVE_STEP + 2.1 + (i % 5) * 1.15, mark.z + mark.nz * side * (CAVE_SHELL - 0.2));
+                    bulge.rotation.y = i;
+                    group.add(bulge);
+                    const motif = look.motif;
+                    if (motif === 'web') {
+                        if (i % 3 === 0) {
+                            const web = new THREE.Mesh(new THREE.BoxGeometry((DUNGEON_HALF + 2.2) * 2, 0.05, 1.1), silk);
+                            web.position.set(mark.x, CAVE_HEIGHT - 1.7, mark.z);
+                            web.rotation.y = Math.atan2(-mark.nz, mark.nx);
+                            group.add(web);
+                        } else {
+                            const egg = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), accent);
+                            egg.scale.y = 0.7;
+                            egg.position.set(sx, CAVE_STEP + 0.22, sz);
+                            group.add(egg);
+                        }
+                    } else if (motif === 'den') {
+                        for (let n = 0; n < 3; n++) {
+                            const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.7, 5), accent);
+                            bone.position.set(sx + mark.nx * n * 0.18, CAVE_STEP + 0.12, sz + mark.nz * n * 0.15);
+                            bone.rotation.set(0.4 + n, i + n, 1.1);
+                            group.add(bone);
+                        }
+                    } else if (motif === 'wallow') {
+                        const root = new THREE.Mesh(new THREE.BoxGeometry(0.28, 2.8, 0.36), dark);
+                        root.position.set(sx, CAVE_STEP + 1.3, sz);
+                        root.rotation.set(0.5, i, side * 0.35);
+                        group.add(root);
+                    } else if (motif === 'camp') {
+                        if (i % 2 === 0) {
+                            const post = new THREE.Mesh(new THREE.BoxGeometry(0.28, CAVE_HEIGHT - CAVE_STEP - 0.4, 0.28), dark);
+                            post.position.set(sx, (CAVE_HEIGHT + CAVE_STEP) * 0.5, sz);
+                            group.add(post);
+                        } else {
+                            const crate = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.6, 0.7), accent);
+                            crate.position.set(sx, CAVE_STEP + 0.32, sz);
+                            crate.rotation.y = i;
+                            group.add(crate);
+                        }
+                    } else if (motif === 'brute') {
+                        const hide = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.8, 0.08), accent);
+                        hide.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.4), CAVE_STEP + 3.2, mark.z + mark.nz * side * (CAVE_SHELL - 0.4));
+                        hide.rotation.y = Math.atan2(mark.nx * side, mark.nz * side);
+                        group.add(hide);
+                        if (i % 4 === 0 && extraLights < 5) {
+                            const bowl = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), glow);
+                            bowl.position.set(sx, CAVE_STEP + 0.2, sz);
+                            group.add(bowl);
+                            const fire = new THREE.PointLight(look.light, 0.8, 9, 1.6);
+                            fire.position.copy(bowl.position);
+                            fire.position.y += 0.5;
+                            group.add(fire);
+                            extraLights += 1;
+                        }
+                    } else if (motif === 'fen') {
+                        const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, 0.7, 6), accent);
+                        stem.position.set(sx, CAVE_STEP + 0.35, sz);
+                        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), glow);
+                        cap.position.set(sx, CAVE_STEP + 0.78, sz);
+                        cap.scale.y = 0.45;
+                        group.add(stem, cap);
+                        if (i % 3 === 0 && extraLights < 6) {
+                            const lamp = new THREE.PointLight(look.light, 0.55, 8, 1.5);
+                            lamp.position.set(sx, CAVE_STEP + 1.1, sz);
+                            group.add(lamp);
+                            extraLights += 1;
+                        }
+                    } else if (motif === 'vault') {
+                        const pier = new THREE.Mesh(new THREE.BoxGeometry(0.55, CAVE_HEIGHT - CAVE_STEP - 0.3, 0.4), stone);
+                        pier.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.35), (CAVE_HEIGHT + CAVE_STEP) * 0.5, mark.z + mark.nz * side * (CAVE_SHELL - 0.35));
+                        group.add(pier);
+                        const seam = new THREE.Mesh(new THREE.BoxGeometry(DUNGEON_HALF * 1.7, 0.025, 0.08), dark);
+                        seam.position.set(mark.x, 0.05, mark.z);
+                        seam.rotation.y = Math.atan2(-mark.nz, mark.nx);
+                        group.add(seam);
+                    } else if (motif === 'rite') {
+                        const rune = new THREE.Mesh(new THREE.CircleGeometry(0.55, 12), glow);
+                        rune.rotation.x = -Math.PI / 2;
+                        rune.position.set(mark.x + mark.nx * side * 1.15, 0.05, mark.z + mark.nz * side * 1.15);
+                        group.add(rune);
+                        if (i % 2 === 0) {
+                            const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.38, 5), accent);
+                            candle.position.set(sx, CAVE_STEP + 0.2, sz);
+                            group.add(candle);
+                            if (extraLights < 6) {
+                                const flame = new THREE.PointLight(look.light, 0.45, 6, 1.6);
+                                flame.position.set(sx, CAVE_STEP + 0.55, sz);
+                                group.add(flame);
+                                extraLights += 1;
+                            }
+                        }
+                    }
+                }
+                return group;
+            }
+
             function buildDungeonMesh(cave) {
                 clearDungeonMesh();
                 const samples = cave.samples && cave.samples.length ? cave.samples : curvePoints(cave.points, cave.edges, false);
@@ -7183,34 +7380,51 @@
                     shell.push([b[0] + (b[0] - a[0]) / span * 1.35, b[1] + (b[1] - a[1]) / span * 1.35]);
                 }
                 dungeonRoot = new THREE.Group();
-                const floor = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, 0, 0), new THREE.MeshLambertMaterial({ color: 0x3d342c, side: THREE.DoubleSide }));
-                const ceiling = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_HEIGHT, 0), new THREE.MeshLambertMaterial({ color: 0x3c3548, side: THREE.DoubleSide }));
-                const left = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_HEIGHT, -1), new THREE.MeshLambertMaterial({ color: 0x322a3c, side: THREE.DoubleSide }));
-                const right = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_HEIGHT, 1), new THREE.MeshLambertMaterial({ color: 0x2c2634, side: THREE.DoubleSide }));
+                const look = caveLook(cave.mob);
+                const pathMat = new THREE.MeshLambertMaterial({ color: look.path, side: THREE.DoubleSide });
+                const trackMat = new THREE.MeshLambertMaterial({ color: look.track, side: THREE.DoubleSide });
+                const shelfMat = new THREE.MeshLambertMaterial({ color: look.shelf, side: THREE.DoubleSide });
+                const wallMat = new THREE.MeshLambertMaterial({ color: look.wall, side: THREE.DoubleSide });
+                const ceilMat = new THREE.MeshLambertMaterial({ color: look.ceil, side: THREE.DoubleSide });
+                const floor = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, 0, 0), pathMat);
+                const track = new THREE.Mesh(ribbonGeo(shell, 1.15, 0.035, 0), trackMat);
+                const stepL = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_STEP, -1, 0, 0), shelfMat);
+                const stepR = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_STEP, 1, 0, 0), shelfMat);
+                const shelf = new THREE.Mesh(shelfGeo(shell, DUNGEON_HALF, CAVE_SHELL, CAVE_STEP), shelfMat);
+                const ceiling = new THREE.Mesh(ribbonGeo(shell, CAVE_SHELL, CAVE_HEIGHT, 0), ceilMat);
+                const left = new THREE.Mesh(ribbonGeo(shell, CAVE_SHELL, CAVE_HEIGHT, -1, 0, CAVE_STEP), wallMat);
+                const right = new THREE.Mesh(ribbonGeo(shell, CAVE_SHELL, CAVE_HEIGHT, 1, 0, CAVE_STEP), wallMat);
                 floor.receiveShadow = true;
-                dungeonRoot.add(floor, ceiling, left, right);
-                dungeonRayMeshes.push(left, right, floor, ceiling);
+                shelf.receiveShadow = true;
+                dungeonRoot.add(floor, track, stepL, stepR, shelf, ceiling, left, right);
+                dungeonRayMeshes.push(left, right, floor, ceiling, stepL, stepR, shelf);
+                dungeonRoot.add(dressCave(pts, look));
                 let lights = 0;
-                for (let i = 0; i < pts.length; i += 6) {
-                    if (lights >= 8) break;
+                for (let i = 0; i < pts.length; i += 5) {
+                    if (lights >= 10) break;
                     lights += 1;
-                    const lamp = new THREE.PointLight(0xffaa66, 1.15, 22, 1.15);
-                    lamp.position.set(pts[i][0], 6.7, pts[i][1]);
+                    const lamp = new THREE.PointLight(look.light, 1.25, 34, 1.15);
+                    lamp.position.set(pts[i][0], 6.4, pts[i][1]);
                     dungeonRoot.add(lamp);
+                    if (lights % 2 === 0) {
+                        const high = new THREE.PointLight(look.light, 0.45, 28, 1.4);
+                        high.position.set(pts[i][0], CAVE_HEIGHT - 2.4, pts[i][1]);
+                        dungeonRoot.add(high);
+                    }
                 }
                 for (const prop of cave.props || []) {
                     const world = dungeonWorld(cave, prop.x, prop.z);
                     let mesh;
                     if (prop.type === 'pillar') {
-                        mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, 8.2, 7), new THREE.MeshLambertMaterial({ color: 0x6e655c }));
-                        mesh.position.set(world.x, 4.1, world.z);
+                        mesh = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.5, CAVE_HEIGHT - 0.2, 7), new THREE.MeshLambertMaterial({ color: look.wall }));
+                        mesh.position.set(world.x, (CAVE_HEIGHT - 0.2) * 0.5, world.z);
                     } else if (prop.type === 'root') {
-                        mesh = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.42, 0.5), new THREE.MeshLambertMaterial({ color: 0x4a3020 }));
-                        mesh.position.set(world.x, 0.24, world.z);
+                        mesh = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.46, 0.55), new THREE.MeshLambertMaterial({ color: look.dark }));
+                        mesh.position.set(world.x, 0.26, world.z);
                         mesh.rotation.y = (prop.x * 1.7 + prop.z) % Math.PI;
                     } else {
-                        mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(0.72), new THREE.MeshLambertMaterial({ color: 0x5c534a }));
-                        mesh.position.set(world.x, 0.55, world.z);
+                        mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(0.78), new THREE.MeshLambertMaterial({ color: look.shelf }));
+                        mesh.position.set(world.x, 0.58, world.z);
                     }
                     mesh.castShadow = true;
                     dungeonRoot.add(mesh);
@@ -7222,7 +7436,7 @@
                 const mouth = pts[0];
                 const next = pts[Math.min(1, pts.length - 1)];
                 const yaw = Math.atan2(next[0] - mouth[0], next[1] - mouth[1]);
-                const mouthCap = caveCap(DUNGEON_HALF, CAVE_HEIGHT, true);
+                const mouthCap = caveCap(CAVE_SHELL, CAVE_HEIGHT, true, look.wall);
                 mouthCap.position.set(mouth[0], 0, mouth[1]);
                 mouthCap.rotation.y = yaw;
                 dungeonRoot.add(mouthCap);
@@ -7230,7 +7444,7 @@
                 const last = pts[pts.length - 1];
                 const prev = pts[Math.max(0, pts.length - 2)];
                 const endYaw = Math.atan2(last[0] - prev[0], last[1] - prev[1]);
-                const endCap = caveCap(DUNGEON_HALF, CAVE_HEIGHT, false);
+                const endCap = caveCap(CAVE_SHELL, CAVE_HEIGHT, false, look.wall);
                 endCap.position.set(last[0], 0, last[1]);
                 endCap.rotation.y = endYaw;
                 dungeonRoot.add(endCap);
@@ -7265,7 +7479,7 @@
                 activeCave = cave;
                 buildDungeonMesh(cave);
                 setOverworldVisible(false);
-                setCaveLook(true);
+                setCaveLook(true, caveLook(cave.mob));
             }
 
             function leaveDungeonView() {
@@ -12336,10 +12550,10 @@
                 }
 
                 const camTarget = characterGroup.position.clone().add(new THREE.Vector3(0, mounted ? 2.05 : 1.55, 0));
-                const follow = activeCave ? Math.min(cameraDistance, 4.2) : cameraDistance;
+                const follow = activeCave ? Math.min(cameraDistance, 5.2) : cameraDistance;
                 const desired = new THREE.Vector3(
                     characterGroup.position.x + Math.sin(cameraYaw) * follow,
-                    characterGroup.position.y + cameraHeight + Math.sin(cameraPitch) * (activeCave ? 1.6 : 3),
+                    characterGroup.position.y + cameraHeight + Math.sin(cameraPitch) * (activeCave ? 2.5 : 3),
                     characterGroup.position.z + Math.cos(cameraYaw) * follow
                 );
                 if (activeCave) {
