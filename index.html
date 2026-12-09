@@ -6986,6 +6986,12 @@
 
             function caveFrames(pts, half) {
                 const frames = [];
+                const push = (px, pz, lx, lz, rx, rz) => {
+                    frames.push({
+                        lx: px + lx * half, lz: pz + lz * half,
+                        rx: px + rx * half, rz: pz + rz * half
+                    });
+                };
                 for (let i = 0; i < pts.length; i++) {
                     const p0 = pts[Math.max(0, i - 1)];
                     const p1 = pts[i];
@@ -7003,18 +7009,29 @@
                     const n1z = d1x;
                     const n2x = -d2z;
                     const n2z = d2x;
+                    const cross = d1x * d2z - d1z * d2x;
                     let mx = n1x + n2x;
                     let mz = n1z + n2z;
-                    let ml = Math.hypot(mx, mz);
-                    if (ml < 1e-4) { mx = n2x; mz = n2z; ml = 1; }
-                    mx /= ml; mz /= ml;
-                    let scale = 1 / Math.max(0.4, mx * n2x + mz * n2z);
-                    if (scale > 2.4) scale = 2.4;
-                    const w = half * scale;
-                    frames.push({
-                        lx: p1[0] + mx * w, lz: p1[1] + mz * w,
-                        rx: p1[0] - mx * w, rz: p1[1] - mz * w
-                    });
+                    const ml = Math.hypot(mx, mz);
+                    const dot = n1x * n2x + n1z * n2z;
+                    const sharp = i !== 0 && i !== pts.length - 1 && (ml < 1e-3 || dot < 0.86);
+                    if (!sharp) {
+                        if (ml < 1e-4) { mx = n2x; mz = n2z; }
+                        const len = Math.hypot(mx, mz) || 1;
+                        mx /= len; mz /= len;
+                        let scale = 1 / Math.max(0.86, mx * n2x + mz * n2z);
+                        if (scale > 1.18) scale = 1.18;
+                        push(p1[0], p1[1], mx * scale, mz * scale, -mx * scale, -mz * scale);
+                        continue;
+                    }
+                    push(p1[0], p1[1], n1x, n1z, -n1x, -n1z);
+                    if (cross >= 0) {
+                        push(p1[0], p1[1], n1x, n1z, -n2x, -n2z);
+                        push(p1[0], p1[1], n2x, n2z, -n2x, -n2z);
+                    } else {
+                        push(p1[0], p1[1], n2x, n2z, -n1x, -n1z);
+                        push(p1[0], p1[1], n2x, n2z, -n2x, -n2z);
+                    }
                 }
                 return frames;
             }
@@ -7249,7 +7266,7 @@
                 const accent = new THREE.MeshLambertMaterial({ color: look.accent });
                 const dark = new THREE.MeshLambertMaterial({ color: look.dark });
                 const glow = new THREE.MeshLambertMaterial({ color: look.light, emissive: look.accent, emissiveIntensity: 0.35 });
-                const silk = new THREE.MeshLambertMaterial({ color: 0xd8d4c8, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false });
+                const silk = new THREE.MeshLambertMaterial({ color: 0xd8d4c8, side: THREE.DoubleSide });
                 let extraLights = 0;
                 const marks = caveMarks(pts, 7.5);
                 for (let i = 0; i < marks.length; i++) {
@@ -7264,12 +7281,13 @@
                         rock.rotation.set(i * 0.4, i * 0.7, 0);
                         group.add(rock);
                     }
-                    const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.2 + (i % 3) * 0.08, 1.2 + (i % 4) * 0.5, 5), stone);
+                    const toothH = 1.2 + (i % 4) * 0.5;
+                    const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.2 + (i % 3) * 0.08, toothH, 5), stone);
                     tooth.rotation.x = Math.PI;
-                    tooth.position.set(mark.x + mark.nx * side * (DUNGEON_HALF + 2.6), CAVE_HEIGHT - 0.1, mark.z + mark.nz * side * (DUNGEON_HALF + 2.6));
+                    tooth.position.set(mark.x + mark.nx * side * (DUNGEON_HALF + 2.6), CAVE_HEIGHT - toothH * 0.5 - 0.08, mark.z + mark.nz * side * (DUNGEON_HALF + 2.6));
                     group.add(tooth);
                     const bulge = new THREE.Mesh(new THREE.DodecahedronGeometry(0.65 + (i % 3) * 0.28), i % 3 === 0 ? dark : stone);
-                    bulge.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.2), CAVE_STEP + 2.1 + (i % 5) * 1.15, mark.z + mark.nz * side * (CAVE_SHELL - 0.2));
+                    bulge.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.95), CAVE_STEP + 2.1 + (i % 5) * 1.15, mark.z + mark.nz * side * (CAVE_SHELL - 0.95));
                     bulge.rotation.y = i;
                     group.add(bulge);
                     const motif = look.motif;
@@ -7341,13 +7359,13 @@
                         pier.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.35), (CAVE_HEIGHT + CAVE_STEP) * 0.5, mark.z + mark.nz * side * (CAVE_SHELL - 0.35));
                         group.add(pier);
                         const seam = new THREE.Mesh(new THREE.BoxGeometry(DUNGEON_HALF * 1.7, 0.025, 0.08), dark);
-                        seam.position.set(mark.x, 0.05, mark.z);
+                        seam.position.set(mark.x, 0.16, mark.z);
                         seam.rotation.y = Math.atan2(-mark.nz, mark.nx);
                         group.add(seam);
                     } else if (motif === 'rite') {
                         const rune = new THREE.Mesh(new THREE.CircleGeometry(0.55, 12), glow);
                         rune.rotation.x = -Math.PI / 2;
-                        rune.position.set(mark.x + mark.nx * side * 1.15, 0.05, mark.z + mark.nz * side * 1.15);
+                        rune.position.set(mark.x + mark.nx * side * 1.15, 0.16, mark.z + mark.nz * side * 1.15);
                         group.add(rune);
                         if (i % 2 === 0) {
                             const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.38, 5), accent);
@@ -7382,12 +7400,12 @@
                 dungeonRoot = new THREE.Group();
                 const look = caveLook(cave.mob);
                 const pathMat = new THREE.MeshLambertMaterial({ color: look.path, side: THREE.DoubleSide });
-                const trackMat = new THREE.MeshLambertMaterial({ color: look.track, side: THREE.DoubleSide });
+                const trackMat = new THREE.MeshLambertMaterial({ color: look.track, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
                 const shelfMat = new THREE.MeshLambertMaterial({ color: look.shelf, side: THREE.DoubleSide });
                 const wallMat = new THREE.MeshLambertMaterial({ color: look.wall, side: THREE.DoubleSide });
                 const ceilMat = new THREE.MeshLambertMaterial({ color: look.ceil, side: THREE.DoubleSide });
                 const floor = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, 0, 0), pathMat);
-                const track = new THREE.Mesh(ribbonGeo(shell, 1.15, 0.035, 0), trackMat);
+                const track = new THREE.Mesh(ribbonGeo(shell, 1.15, 0.12, 0), trackMat);
                 const stepL = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_STEP, -1, 0, 0), shelfMat);
                 const stepR = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_STEP, 1, 0, 0), shelfMat);
                 const shelf = new THREE.Mesh(shelfGeo(shell, DUNGEON_HALF, CAVE_SHELL, CAVE_STEP), shelfMat);
@@ -7396,8 +7414,9 @@
                 const right = new THREE.Mesh(ribbonGeo(shell, CAVE_SHELL, CAVE_HEIGHT, 1, 0, CAVE_STEP), wallMat);
                 floor.receiveShadow = true;
                 shelf.receiveShadow = true;
+                for (const mesh of [floor, track, stepL, stepR, shelf, ceiling, left, right]) mesh.frustumCulled = false;
                 dungeonRoot.add(floor, track, stepL, stepR, shelf, ceiling, left, right);
-                dungeonRayMeshes.push(left, right, floor, ceiling, stepL, stepR, shelf);
+                dungeonRayMeshes.push(left, right, ceiling);
                 dungeonRoot.add(dressCave(pts, look));
                 let lights = 0;
                 for (let i = 0; i < pts.length; i += 5) {
