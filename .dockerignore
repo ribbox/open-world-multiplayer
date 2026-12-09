@@ -1,1 +1,9 @@
+node_modules
+npm-debug.log
+.git
+.grok
+searched_images
+*.md
+character.glb
+data
 previews/
