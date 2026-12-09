@@ -7051,10 +7051,10 @@
                         normals.push(0, up, 0, 0, up, 0);
                     } else if (side < 0) {
                         positions.push(edge.lx, base, edge.lz, edge.lx, y, edge.lz);
-                        normals.push(edge.lx - edge.cx, 0, edge.lz - edge.cz, edge.lx - edge.cx, 0, edge.lz - edge.cz);
+                        normals.push(edge.cx - edge.lx, 0, edge.cz - edge.lz, edge.cx - edge.lx, 0, edge.cz - edge.lz);
                     } else {
                         positions.push(edge.rx, base, edge.rz, edge.rx, y, edge.rz);
-                        normals.push(edge.rx - edge.cx, 0, edge.rz - edge.cz, edge.rx - edge.cx, 0, edge.rz - edge.cz);
+                        normals.push(edge.cx - edge.rx, 0, edge.cz - edge.rz, edge.cx - edge.rx, 0, edge.cz - edge.rz);
                     }
                     if (i > 0) {
                         const a = (i - 1) * 2;
@@ -7068,27 +7068,100 @@
                 return geo;
             }
 
-            function shelfGeo(pts, inner, outer, y) {
-                const a = caveFrames(pts, inner);
-                const b = caveFrames(pts, outer);
+            function caveOutline(pts) {
+                const frames = caveFrames(pts, DUNGEON_HALF);
+                const extra = CAVE_SHELL - DUNGEON_HALF;
+                const grown = [1, -1].map(sign => {
+                    const edge = frames.map(frame => {
+                        const x = sign > 0 ? frame.lx : frame.rx;
+                        const z = sign > 0 ? frame.lz : frame.rz;
+                        let nx = x - frame.cx;
+                        let nz = z - frame.cz;
+                        const len = Math.hypot(nx, nz) || 1;
+                        return { x, z, nx: nx / len, nz: nz / len };
+                    });
+                    const reach = edge.map(() => extra);
+                    const area = (px, pz, qx, qz, rx, rz) => (qx - px) * (rz - pz) - (qz - pz) * (rx - px);
+                    for (let pass = 0; pass < 48; pass++) {
+                        let changed = false;
+                        for (let i = 1; i < edge.length; i++) {
+                            const a = edge[i - 1];
+                            const b = edge[i];
+                            const ax = a.x + a.nx * reach[i - 1];
+                            const az = a.z + a.nz * reach[i - 1];
+                            const bx = b.x + b.nx * reach[i];
+                            const bz = b.z + b.nz * reach[i];
+                            const tdx = b.x - a.x;
+                            const tdz = b.z - a.z;
+                            const forward = (bx - ax) * tdx + (bz - az) * tdz;
+                            const s1 = Math.sign(area(frames[i - 1].cx, frames[i - 1].cz, ax, az, bx, bz));
+                            const s2 = Math.sign(area(frames[i - 1].cx, frames[i - 1].cz, bx, bz, frames[i].cx, frames[i].cz));
+                            if (forward >= -0.02 && s1 * s2 >= 0) continue;
+                            if (reach[i] >= reach[i - 1]) reach[i] = Math.max(1.15, reach[i] * 0.82);
+                            else reach[i - 1] = Math.max(1.15, reach[i - 1] * 0.82);
+                            changed = true;
+                        }
+                        if (!changed) break;
+                    }
+                    return { edge, reach };
+                });
+                return frames.map((frame, i) => {
+                    const left = grown[0];
+                    const right = grown[1];
+                    return {
+                        cx: frame.cx, cz: frame.cz,
+                        lx: frame.lx, lz: frame.lz,
+                        rx: frame.rx, rz: frame.rz,
+                        olx: left.edge[i].x + left.edge[i].nx * left.reach[i],
+                        olz: left.edge[i].z + left.edge[i].nz * left.reach[i],
+                        orx: right.edge[i].x + right.edge[i].nx * right.reach[i],
+                        orz: right.edge[i].z + right.edge[i].nz * right.reach[i],
+                        lnx: left.edge[i].nx, lnz: left.edge[i].nz,
+                        rnx: right.edge[i].nx, rnz: right.edge[i].nz
+                    };
+                });
+            }
+
+            function spanGeo(frames, y, ax, az, bx, bz, ny) {
                 const positions = [];
                 const normals = [];
                 const indices = [];
-                for (let i = 0; i < a.length; i++) {
-                    positions.push(a[i].lx, y, a[i].lz, b[i].lx, y, b[i].lz);
-                    positions.push(a[i].rx, y, a[i].rz, b[i].rx, y, b[i].rz);
-                    normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+                const up = ny || 1;
+                for (let i = 0; i < frames.length; i++) {
+                    const frame = frames[i];
+                    positions.push(frame[ax], y, frame[az], frame[bx], y, frame[bz]);
+                    normals.push(0, up, 0, 0, up, 0);
                     if (i > 0) {
-                        const left = (i - 1) * 4;
-                        const right = left + 2;
-                        indices.push(left, left + 4, left + 1, left + 1, left + 4, left + 5);
-                        indices.push(right, right + 4, right + 1, right + 1, right + 4, right + 5);
+                        const a = (i - 1) * 2;
+                        indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
                     }
                 }
                 const geo = new THREE.BufferGeometry();
                 geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
                 geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
                 geo.setIndex(indices);
+                geo.computeBoundingSphere();
+                return geo;
+            }
+
+            function riseGeo(frames, y0, y1, xk, zk, nxk, nzk) {
+                const positions = [];
+                const normals = [];
+                const indices = [];
+                for (let i = 0; i < frames.length; i++) {
+                    const frame = frames[i];
+                    positions.push(frame[xk], y0, frame[zk], frame[xk], y1, frame[zk]);
+                    normals.push(-frame[nxk], 0, -frame[nzk], -frame[nxk], 0, -frame[nzk]);
+                    if (i > 0) {
+                        const a = (i - 1) * 2;
+                        indices.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+                    }
+                }
+                const geo = new THREE.BufferGeometry();
+                geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+                geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+                geo.setIndex(indices);
+                geo.computeBoundingSphere();
                 return geo;
             }
 
@@ -7273,7 +7346,7 @@
                 for (let i = 0; i < marks.length; i++) {
                     const mark = marks[i];
                     const side = i % 2 ? 1 : -1;
-                    const shelfAt = DUNGEON_HALF + 1.7 + (i % 4) * 1.2;
+                    const shelfAt = DUNGEON_HALF + 1.35 + (i % 3) * 0.55;
                     const sx = mark.x + mark.nx * side * shelfAt;
                     const sz = mark.z + mark.nz * side * shelfAt;
                     if (i % 2 === 0) {
@@ -7285,10 +7358,10 @@
                     const toothH = 1.2 + (i % 4) * 0.5;
                     const tooth = new THREE.Mesh(new THREE.ConeGeometry(0.2 + (i % 3) * 0.08, toothH, 5), stone);
                     tooth.rotation.x = Math.PI;
-                    tooth.position.set(mark.x + mark.nx * side * (DUNGEON_HALF + 2.6), CAVE_HEIGHT - toothH * 0.5 - 0.08, mark.z + mark.nz * side * (DUNGEON_HALF + 2.6));
+                    tooth.position.set(mark.x + mark.nx * side * (DUNGEON_HALF + 2.2), CAVE_HEIGHT - toothH * 0.5 - 0.08, mark.z + mark.nz * side * (DUNGEON_HALF + 2.2));
                     group.add(tooth);
                     const bulge = new THREE.Mesh(new THREE.DodecahedronGeometry(0.65 + (i % 3) * 0.28), i % 3 === 0 ? dark : stone);
-                    bulge.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.95), CAVE_STEP + 2.1 + (i % 5) * 1.15, mark.z + mark.nz * side * (CAVE_SHELL - 0.95));
+                    bulge.position.set(mark.x + mark.nx * side * (DUNGEON_HALF + 3.1), CAVE_STEP + 2.1 + (i % 5) * 1.15, mark.z + mark.nz * side * (DUNGEON_HALF + 3.1));
                     bulge.rotation.y = i;
                     group.add(bulge);
                     const motif = look.motif;
@@ -7329,7 +7402,7 @@
                         }
                     } else if (motif === 'brute') {
                         const hide = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.8, 0.08), accent);
-                        hide.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.4), CAVE_STEP + 3.2, mark.z + mark.nz * side * (CAVE_SHELL - 0.4));
+                        hide.position.set(mark.x + mark.nx * side * (DUNGEON_HALF + 3.3), CAVE_STEP + 3.2, mark.z + mark.nz * side * (DUNGEON_HALF + 3.3));
                         hide.rotation.y = Math.atan2(mark.nx * side, mark.nz * side);
                         group.add(hide);
                         if (i % 4 === 0 && extraLights < 5) {
@@ -7357,7 +7430,7 @@
                         }
                     } else if (motif === 'vault') {
                         const pier = new THREE.Mesh(new THREE.BoxGeometry(0.55, CAVE_HEIGHT - CAVE_STEP - 0.3, 0.4), stone);
-                        pier.position.set(mark.x + mark.nx * side * (CAVE_SHELL - 0.35), (CAVE_HEIGHT + CAVE_STEP) * 0.5, mark.z + mark.nz * side * (CAVE_SHELL - 0.35));
+                        pier.position.set(mark.x + mark.nx * side * (DUNGEON_HALF + 3.4), (CAVE_HEIGHT + CAVE_STEP) * 0.5, mark.z + mark.nz * side * (DUNGEON_HALF + 3.4));
                         group.add(pier);
                         const seam = new THREE.Mesh(new THREE.BoxGeometry(DUNGEON_HALF * 1.7, 0.025, 0.08), dark);
                         seam.position.set(mark.x, 0.16, mark.z);
@@ -7405,19 +7478,22 @@
                 const shelfMat = new THREE.MeshLambertMaterial({ color: look.shelf, side: THREE.DoubleSide });
                 const wallMat = new THREE.MeshLambertMaterial({ color: look.wall, side: THREE.DoubleSide });
                 const ceilMat = new THREE.MeshLambertMaterial({ color: look.ceil, side: THREE.DoubleSide });
+                const outline = caveOutline(shell);
                 const floor = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, 0, 0), pathMat);
                 const track = new THREE.Mesh(ribbonGeo(shell, 1.15, 0.12, 0), trackMat);
                 const stepL = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_STEP, -1, 0, 0), shelfMat);
                 const stepR = new THREE.Mesh(ribbonGeo(shell, DUNGEON_HALF, CAVE_STEP, 1, 0, 0), shelfMat);
-                const shelf = new THREE.Mesh(shelfGeo(shell, DUNGEON_HALF, CAVE_SHELL, CAVE_STEP), shelfMat);
-                const ceiling = new THREE.Mesh(ribbonGeo(shell, CAVE_SHELL, CAVE_HEIGHT, 0), ceilMat);
-                const left = new THREE.Mesh(ribbonGeo(shell, CAVE_SHELL, CAVE_HEIGHT, -1, 0, CAVE_STEP), wallMat);
-                const right = new THREE.Mesh(ribbonGeo(shell, CAVE_SHELL, CAVE_HEIGHT, 1, 0, CAVE_STEP), wallMat);
+                const shelfL = new THREE.Mesh(spanGeo(outline, CAVE_STEP, 'lx', 'lz', 'olx', 'olz', 1), shelfMat);
+                const shelfR = new THREE.Mesh(spanGeo(outline, CAVE_STEP, 'rx', 'rz', 'orx', 'orz', 1), shelfMat);
+                const ceilL = new THREE.Mesh(spanGeo(outline, CAVE_HEIGHT, 'cx', 'cz', 'olx', 'olz', -1), ceilMat);
+                const ceilR = new THREE.Mesh(spanGeo(outline, CAVE_HEIGHT, 'cx', 'cz', 'orx', 'orz', -1), ceilMat);
+                const left = new THREE.Mesh(riseGeo(outline, CAVE_STEP, CAVE_HEIGHT, 'olx', 'olz', 'lnx', 'lnz'), wallMat);
+                const right = new THREE.Mesh(riseGeo(outline, CAVE_STEP, CAVE_HEIGHT, 'orx', 'orz', 'rnx', 'rnz'), wallMat);
                 floor.receiveShadow = true;
-                shelf.receiveShadow = true;
-                for (const mesh of [floor, track, stepL, stepR, shelf, ceiling, left, right]) mesh.frustumCulled = false;
-                dungeonRoot.add(floor, track, stepL, stepR, shelf, ceiling, left, right);
-                dungeonRayMeshes.push(left, right, ceiling);
+                shelfL.receiveShadow = true;
+                shelfR.receiveShadow = true;
+                for (const mesh of [floor, track, stepL, stepR, shelfL, shelfR, ceilL, ceilR, left, right]) mesh.frustumCulled = false;
+                dungeonRoot.add(floor, track, stepL, stepR, shelfL, shelfR, ceilL, ceilR, left, right);
                 dungeonRoot.add(dressCave(pts, look));
                 let lights = 0;
                 for (let i = 0; i < pts.length; i += 5) {
@@ -7460,7 +7536,6 @@
                 mouthCap.position.set(mouth[0], 0, mouth[1]);
                 mouthCap.rotation.y = yaw;
                 dungeonRoot.add(mouthCap);
-                mouthCap.traverse(obj => { if (obj.isMesh) dungeonRayMeshes.push(obj); });
                 const last = pts[pts.length - 1];
                 const prev = pts[Math.max(0, pts.length - 2)];
                 const endYaw = Math.atan2(last[0] - prev[0], last[1] - prev[1]);
@@ -7468,7 +7543,6 @@
                 endCap.position.set(last[0], 0, last[1]);
                 endCap.rotation.y = endYaw;
                 dungeonRoot.add(endCap);
-                endCap.traverse(obj => { if (obj.isMesh) dungeonRayMeshes.push(obj); });
                 dungeonRoot.add(makePortal(mouth[0], 0, mouth[1], yaw));
                 scene.add(dungeonRoot);
             }
