@@ -1153,6 +1153,223 @@ const DUNGEON_SHIFT = 90000;
 export const DUNGEON_HALF = 3.6;
 let designedDungeons = [];
 
+function caveProfile(points) {
+    const src = [];
+    for (const point of points || []) {
+        if (!src.length || Math.hypot(point[0] - src[src.length - 1][0], point[1] - src[src.length - 1][1]) >= 1) src.push([point[0], point[1]]);
+    }
+    if (src.length < 2) return [];
+    const count = src.length;
+    const fillets = new Array(count).fill(null);
+    for (let i = 1; i < count - 1; i++) {
+        let ax = src[i][0] - src[i - 1][0];
+        let az = src[i][1] - src[i - 1][1];
+        let bx = src[i + 1][0] - src[i][0];
+        let bz = src[i + 1][1] - src[i][1];
+        const left = Math.hypot(ax, az) || 1;
+        const right = Math.hypot(bx, bz) || 1;
+        ax /= left; az /= left; bx /= right; bz /= right;
+        const turn = Math.acos(Math.max(-0.999, Math.min(0.999, ax * bx + az * bz)));
+        if (turn < 0.08) continue;
+        const tanHalf = Math.tan(turn * 0.5);
+        const avail = Math.min(left, right) * 0.47;
+        let radius = 16;
+        if (radius * tanHalf > avail) radius = avail / Math.max(1e-4, tanHalf);
+        if (!(radius > 0.6)) continue;
+        fillets[i] = { radius, tLen: Math.min(avail, radius * tanHalf), ax, az, bx, bz };
+    }
+    const raw = [];
+    const add = (x, z, radius, gap) => {
+        const prev = raw[raw.length - 1];
+        if (prev && Math.hypot(x - prev.x, z - prev.z) < gap) return;
+        raw.push({ x, z, radius });
+    };
+    for (let i = 0; i < count - 1; i++) {
+        const ax = src[i][0];
+        const az = src[i][1];
+        const bx = src[i + 1][0];
+        const bz = src[i + 1][1];
+        const len = Math.hypot(bx - ax, bz - az) || 1;
+        const dx = (bx - ax) / len;
+        const dz = (bz - az) / len;
+        const startTrim = fillets[i] ? fillets[i].tLen : 0;
+        const endTrim = fillets[i + 1] ? fillets[i + 1].tLen : 0;
+        const span = Math.max(0, len - startTrim - endTrim);
+        const steps = Math.max(1, Math.ceil(span / 3.2));
+        for (let s = 0; s <= steps; s++) {
+            if (s === 0 && i > 0) continue;
+            const d = startTrim + span * (s / steps);
+            add(ax + dx * d, az + dz * d, 1e6, 0.9);
+        }
+        const fillet = fillets[i + 1];
+        if (!fillet) continue;
+        const cornerX = src[i + 1][0];
+        const cornerZ = src[i + 1][1];
+        const p1x = cornerX - fillet.ax * fillet.tLen;
+        const p1z = cornerZ - fillet.az * fillet.tLen;
+        const cross = fillet.ax * fillet.bz - fillet.az * fillet.bx;
+        const sign = cross >= 0 ? 1 : -1;
+        const ccx = p1x + (-fillet.az * sign) * fillet.radius;
+        const ccz = p1z + (fillet.ax * sign) * fillet.radius;
+        const a0 = Math.atan2(p1z - ccz, p1x - ccx);
+        const a1 = Math.atan2((cornerZ + fillet.bz * fillet.tLen) - ccz, (cornerX + fillet.bx * fillet.tLen) - ccx);
+        let sweep = a1 - a0;
+        while (sweep > Math.PI) sweep -= Math.PI * 2;
+        while (sweep < -Math.PI) sweep += Math.PI * 2;
+        if (sweep * sign < 0) sweep += sweep > 0 ? -Math.PI * 2 : Math.PI * 2;
+        const arcSteps = Math.max(2, Math.ceil(Math.abs(sweep) / (Math.PI / 24)));
+        for (let s = 1; s <= arcSteps; s++) {
+            const angle = a0 + sweep * (s / arcSteps);
+            add(ccx + Math.cos(angle) * fillet.radius, ccz + Math.sin(angle) * fillet.radius, fillet.radius, 0.28);
+        }
+    }
+    if (raw.length < 2) return [];
+    const stations = raw.map((point, index) => {
+        const prev = raw[Math.max(0, index - 1)];
+        const next = raw[Math.min(raw.length - 1, index + 1)];
+        let tx = next.x - prev.x;
+        let tz = next.z - prev.z;
+        const len = Math.hypot(tx, tz) || 1;
+        return {
+            x: point.x,
+            z: point.z,
+            nx: -tz / len,
+            nz: tx / len,
+            radius: point.radius,
+            along: 0,
+            path: DUNGEON_HALF,
+            shell: 11.4
+        };
+    });
+    for (let i = 1; i < stations.length; i++) {
+        stations[i].along = stations[i - 1].along + Math.hypot(stations[i].x - stations[i - 1].x, stations[i].z - stations[i - 1].z);
+    }
+    for (const station of stations) {
+        station.path = Math.min(DUNGEON_HALF, Math.max(1.2, station.radius * 0.72));
+        station.shell = Math.min(11.4, Math.max(station.path + 0.8, station.radius * 0.78));
+    }
+    for (let i = 0; i < stations.length; i++) {
+        let near = 1e9;
+        for (let j = 0; j < stations.length; j++) {
+            if (Math.abs(stations[i].along - stations[j].along) < 30) continue;
+            near = Math.min(near, Math.hypot(stations[i].x - stations[j].x, stations[i].z - stations[j].z));
+        }
+        if (near < 500) stations[i].shell = Math.min(stations[i].shell, Math.max(stations[i].path + 0.75, near * 0.38));
+    }
+    const area = (p, q, r) => (q.x - p.x) * (r.z - p.z) - (q.z - p.z) * (r.x - p.x);
+    const folds = (a, b, key) => {
+        const left0 = { x: a.x + a.nx * a[key], z: a.z + a.nz * a[key] };
+        const right0 = { x: a.x - a.nx * a[key], z: a.z - a.nz * a[key] };
+        const left1 = { x: b.x + b.nx * b[key], z: b.z + b.nz * b[key] };
+        const right1 = { x: b.x - b.nx * b[key], z: b.z - b.nz * b[key] };
+        const forward = b.x - a.x;
+        const side = b.z - a.z;
+        const reverse = (left1.x - left0.x) * forward + (left1.z - left0.z) * side < -0.01
+            || (right1.x - right0.x) * forward + (right1.z - right0.z) * side < -0.01;
+        return Math.sign(area(left0, left1, right0)) * Math.sign(area(right0, left1, right1)) < 0 || reverse;
+    };
+    const relaxFolds = () => {
+        for (let pass = 0; pass < 50; pass++) {
+            let changed = false;
+            for (let i = 1; i < stations.length; i++) {
+                for (const key of ['shell', 'path']) {
+                    if (!folds(stations[i - 1], stations[i], key)) continue;
+                    const index = stations[i][key] >= stations[i - 1][key] ? i : i - 1;
+                    const floor = key === 'path' ? 1.15 : stations[index].path + 0.4;
+                    const next = Math.max(floor, stations[index][key] * 0.88);
+                    if (next < stations[index][key] - 0.005) {
+                        stations[index][key] = next;
+                        changed = true;
+                    }
+                }
+            }
+            if (!changed) break;
+        }
+    };
+    const segDist = (p, q, r, s) => {
+        const ux = q.x - p.x, uz = q.z - p.z, vx = s.x - r.x, vz = s.z - r.z, wx = p.x - r.x, wz = p.z - r.z;
+        const a = ux * ux + uz * uz, b = ux * vx + uz * vz, c = vx * vx + vz * vz, d = ux * wx + uz * wz, e = vx * wx + vz * wz;
+        const D = a * c - b * b;
+        let sN, sD = D, tN, tD = D;
+        if (D < 1e-8) { sN = 0; sD = 1; tN = e; tD = c; }
+        else {
+            sN = b * e - c * d;
+            tN = a * e - b * d;
+            if (sN < 0) { sN = 0; tN = e; tD = c; }
+            else if (sN > sD) { sN = sD; tN = e + b; tD = c; }
+        }
+        if (tN < 0) {
+            tN = 0;
+            if (-d < 0) sN = 0;
+            else if (-d > a) sN = sD;
+            else { sN = -d; sD = a; }
+        } else if (tN > tD) {
+            tN = tD;
+            if (-d + b < 0) sN = 0;
+            else if (-d + b > a) sN = sD;
+            else { sN = -d + b; sD = a; }
+        }
+        const sc = Math.abs(sN) < 1e-8 ? 0 : sN / sD;
+        const tc = Math.abs(tN) < 1e-8 ? 0 : tN / tD;
+        return Math.hypot(wx + ux * sc - vx * tc, wz + uz * sc - vz * tc);
+    };
+    const separate = (key, gap) => {
+        for (let pass = 0; pass < 36; pass++) {
+            let changed = false;
+            for (let i = 0; i < stations.length - 1; i++) {
+                const a0 = stations[i];
+                const b0 = stations[i + 1];
+                if (b0.along - a0.along < 0.05) continue;
+                for (let j = i + 2; j < stations.length - 1; j++) {
+                    const c0 = stations[j];
+                    const d0 = stations[j + 1];
+                    if (d0.along - c0.along < 0.05) continue;
+                    const along = Math.min(Math.abs(a0.along - c0.along), Math.abs(a0.along - d0.along), Math.abs(b0.along - c0.along), Math.abs(b0.along - d0.along));
+                    if (along < 8) continue;
+                    let near = gap;
+                    for (const si of [1, -1]) {
+                        for (const sj of [1, -1]) {
+                            near = Math.min(near, segDist(
+                                { x: a0.x + a0.nx * si * a0[key], z: a0.z + a0.nz * si * a0[key] },
+                                { x: b0.x + b0.nx * si * b0[key], z: b0.z + b0.nz * si * b0[key] },
+                                { x: c0.x + c0.nx * sj * c0[key], z: c0.z + c0.nz * sj * c0[key] },
+                                { x: d0.x + d0.nx * sj * d0[key], z: d0.z + d0.nz * sj * d0[key] }
+                            ));
+                        }
+                    }
+                    if (near >= gap - 1e-3) continue;
+                    const pick = [i, i + 1, j, j + 1].sort((p, q) => stations[q][key] - stations[p][key])[0];
+                    const station = stations[pick];
+                    const floor = key === 'path' ? 1.15 : station.path + 0.4;
+                    const next = Math.max(floor, station[key] - Math.max(0.06, (gap - near) * 0.55));
+                    if (next < station[key] - 0.004) {
+                        station[key] = next;
+                        changed = true;
+                    } else if (key === 'shell' && station.path > 1.2) {
+                        station.path = Math.max(1.2, station.path - Math.max(0.06, (gap - near) * 0.35));
+                        changed = true;
+                    }
+                }
+            }
+            if (!changed) break;
+        }
+    };
+    relaxFolds();
+    separate('shell', 0.9);
+    separate('path', 0.75);
+    for (const station of stations) {
+        if (station.shell < station.path + 0.4) station.shell = station.path + 0.4;
+    }
+    separate('shell', 0.9);
+    relaxFolds();
+    for (const station of stations) {
+        station.path = Math.min(DUNGEON_HALF, Math.max(1.15, station.path));
+        station.shell = Math.min(11.4, station.shell);
+        if (station.shell < station.path + 0.4) station.path = Math.max(1.15, station.shell - 0.4);
+    }
+    return stations;
+}
+
 function loadDungeons(config) {
     designedDungeons = [];
     const list = Array.isArray(config && config.dungeons) ? config.dungeons : [];
@@ -1172,6 +1389,7 @@ function loadDungeons(config) {
             const type = prop.type === 'root' || prop.type === 'pillar' ? prop.type : 'rock';
             props.push({ type, x, z });
         }
+        const profile = caveProfile(points);
         const id = String(raw.id || ('dungeon-' + designedDungeons.length)).slice(0, 24);
         designedDungeons.push({
             id,
@@ -1184,7 +1402,8 @@ function loadDungeons(config) {
             points,
             edges,
             props,
-            samples: curvePoints(points, edges, false),
+            samples: profile.map(station => [station.x, station.z]),
+            profile,
             index: designedDungeons.length
         });
     }
@@ -1196,6 +1415,7 @@ function ensureStoryDungeon() {
     if (designedDungeons.some(dungeon => dungeon.id === 'chapel')) return;
     const points = [[0, 0], [0, 16], [5, 28], [5, 42], [0, 54]];
     const edges = ['line', 'line', 'line', 'line'];
+    const profile = caveProfile(points);
     const props = [
         { type: 'pillar', x: -2.2, z: 8 },
         { type: 'pillar', x: 2.2, z: 8 },
@@ -1216,7 +1436,8 @@ function ensureStoryDungeon() {
         points,
         edges,
         props,
-        samples: curvePoints(points, edges, false),
+        samples: profile.map(station => [station.x, station.z]),
+        profile,
         index: designedDungeons.length
     });
 }
@@ -1270,6 +1491,21 @@ function projectSamples(samples, x, z) {
     return best;
 }
 
+function nearestCavePath(dungeon, x, z) {
+    const profile = dungeon.profile;
+    if (!profile || !profile.length) return DUNGEON_HALF;
+    let best = profile[0].path || DUNGEON_HALF;
+    let bestD = Infinity;
+    for (const station of profile) {
+        const d = (station.x - x) * (station.x - x) + (station.z - z) * (station.z - z);
+        if (d < bestD) {
+            bestD = d;
+            best = station.path || DUNGEON_HALF;
+        }
+    }
+    return best;
+}
+
 export function dungeonClamp(dungeon, x, z, pad = 0.75) {
     const local = dungeonLocal(dungeon, x, z);
     const samples = dungeon.samples && dungeon.samples.length ? dungeon.samples : dungeon.points;
@@ -1292,7 +1528,8 @@ export function dungeonClamp(dungeon, x, z, pad = 0.75) {
     const dx = lx - px;
     const dz = lz - pz;
     const dist = Math.hypot(dx, dz);
-    const limit = Math.max(1.2, DUNGEON_HALF - pad);
+    const half = nearestCavePath(dungeon, px, pz);
+    const limit = Math.max(1.15, half - pad);
     if (dist <= limit) return dungeonWorld(dungeon, lx, lz);
     return dungeonWorld(dungeon, px + (dx / dist) * limit, pz + (dz / dist) * limit);
 }
