@@ -6988,6 +6988,7 @@
                 const frames = [];
                 const push = (px, pz, lx, lz, rx, rz) => {
                     frames.push({
+                        cx: px, cz: pz,
                         lx: px + lx * half, lz: pz + lz * half,
                         rx: px + rx * half, rz: pz + rz * half
                     });
@@ -7050,10 +7051,10 @@
                         normals.push(0, up, 0, 0, up, 0);
                     } else if (side < 0) {
                         positions.push(edge.lx, base, edge.lz, edge.lx, y, edge.lz);
-                        normals.push(edge.lx - pts[i][0], 0, edge.lz - pts[i][1], edge.lx - pts[i][0], 0, edge.lz - pts[i][1]);
+                        normals.push(edge.lx - edge.cx, 0, edge.lz - edge.cz, edge.lx - edge.cx, 0, edge.lz - edge.cz);
                     } else {
                         positions.push(edge.rx, base, edge.rz, edge.rx, y, edge.rz);
-                        normals.push(edge.rx - pts[i][0], 0, edge.rz - pts[i][1], edge.rx - pts[i][0], 0, edge.rz - pts[i][1]);
+                        normals.push(edge.rx - edge.cx, 0, edge.rz - edge.cz, edge.rx - edge.cx, 0, edge.rz - edge.cz);
                     }
                     if (i > 0) {
                         const a = (i - 1) * 2;
