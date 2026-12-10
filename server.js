@@ -1300,7 +1300,7 @@ function namedMobPresent(questId) {
 
 function namedLostOnReload(quest) {
     if (!quest || quest.type !== 'named') return false;
-    if (quest.dungeonId && dungeonIsInstanced(quest.dungeonId)) return false;
+    if (quest.dungeonId) return false;
     return !namedMobPresent(quest.id);
 }
 
@@ -6805,8 +6805,16 @@ wss.on('connection', (ws) => {
             const spawn = readSpawn(prof);
             prof.spawn = spawn;
             const cave = dungeonById(prof.dungeonId);
-            const inside = cave && !cave.instanced;
-            const kicked = cave && cave.instanced ? { x: cave.portal.x + 3, z: cave.portal.z } : null;
+            const savedMap = prof.mapId || (spawn && spawn.mapId) || '';
+            let rejoin = null;
+            if (cave) {
+                for (const row of instances.values()) {
+                    if (row.dungeonId !== cave.id || (row.mapId || '') !== savedMap) continue;
+                    if ((row.members || []).includes(persistentId)) rejoin = row;
+                }
+            }
+            const inside = !!rejoin;
+            const kicked = cave && !rejoin ? { x: cave.portal.x + 3, z: cave.portal.z } : null;
             if (kicked) {
                 prof.dungeonId = '';
                 prof.dungeonX = 0;
@@ -6816,7 +6824,7 @@ wss.on('connection', (ws) => {
                 ws,
                 persistentId,
                 dungeonId: inside ? cave.id : '',
-                instanceId: '',
+                instanceId: inside ? rejoin.id : '',
                 x: inside ? Number(prof.dungeonX) || spawn.x : (kicked ? kicked.x : spawn.x),
                 y: inside ? 0.2 : 0,
                 z: inside ? Number(prof.dungeonZ) || spawn.z : (kicked ? kicked.z : spawn.z),
@@ -7029,20 +7037,8 @@ wss.on('connection', (ws) => {
                 send(ws, { type: 'dungeon', ok: false, reason: 'Too far from the portal' });
                 return;
             }
-            if (cave.instanced) {
-                const error = enterChapel(player, cave);
-                if (error) send(ws, { type: 'dungeon', ok: false, reason: error });
-                return;
-            }
-            const samples = cave.samples && cave.samples.length ? cave.samples : cave.points;
-            const spot = dungeonWorld(cave, samples[0][0], samples[0][1]);
-            player.dungeonId = cave.id;
-            player.x = spot.x;
-            player.z = spot.z;
-            player.y = 0.2;
-            savePlayer(player);
-            send(ws, { type: 'dungeon', ok: true, action: 'enter', id: cave.id, x: spot.x, y: 0.2, z: spot.z });
-            broadcastSeen(player, { type: 'update', ...publicPlayer(sessionId, player) });
+            const error = enterDungeonRun(player, cave);
+            if (error) send(ws, { type: 'dungeon', ok: false, reason: error });
             return;
         }
 
@@ -8957,21 +8953,151 @@ function chapelMouth(cave) {
     return dungeonWorld(cave, samples[0][0], samples[0][1]);
 }
 
-function enterChapel(player, cave) {
+function spawnInstanceMobs(inst, cave) {
+    const mapId = inst.mapId || currentMapId();
+    const samples = cave.samples && cave.samples.length ? cave.samples : cave.points;
+    if (!samples || !samples.length) return;
+    let travel = 0;
+    let since = 0;
+    let spawned = 0;
+    for (let i = 1; i < samples.length; i++) {
+        const step = Math.hypot(samples[i][0] - samples[i - 1][0], samples[i][1] - samples[i - 1][1]);
+        travel += step;
+        since += step;
+        if (travel < 10 || since < 9) continue;
+        const remain = routeRemain(samples, i);
+        if (remain < 8) break;
+        since = 0;
+        spawned += 1;
+        const along = samples[i];
+        const world = dungeonWorld(cave, along[0], along[1]);
+        const kind = NPC_KINDS[cave.mob] || NPC_KINDS.spider;
+        const count = cave.elite ? 1 : (1 + Math.floor(Math.random() * 5));
+        const pack = count > 1 ? (inst.id + '-dp-' + spawned) : '';
+        for (let n = 0; n < count; n++) {
+            const at = packPoint(world, n, count);
+            const npc = {
+                id: inst.id + '-dm-' + cave.id + '-' + spawned + (count > 1 ? '-' + n : ''),
+                instanceId: inst.id,
+                mapId,
+                dungeonId: cave.id,
+                pinned: true,
+                pack,
+                x: at.x,
+                z: at.z,
+                homeX: at.x,
+                homeZ: at.z,
+                zx: 0,
+                zz: 0,
+                kind: kind.id,
+                name: kind.name,
+                tint: kind.tint,
+                loot: kind.loot,
+                level: cave.level,
+                alive: true,
+                aggroId: null,
+                attackAt: 0
+            };
+            applyElite(npc, cave.elite, 0);
+            if (npc.elite) npc.pack = '';
+            pickWander(npc);
+            npcs.set(npc.id, npc);
+        }
+    }
+    const end = samples[samples.length - 1];
+    const endWorld = dungeonWorld(cave, end[0], end[1]);
+    for (const quest of Object.values(QUESTS)) {
+        if (quest.type !== 'named' || quest.dungeonId !== cave.id) continue;
+        const kind = NPC_KINDS[quest.mob] || NPC_KINDS[cave.mob] || NPC_KINDS.spider;
+        const boss = {
+            id: inst.id + '-db-' + quest.id,
+            instanceId: inst.id,
+            mapId,
+            dungeonId: cave.id,
+            questId: quest.id,
+            pinned: true,
+            x: endWorld.x,
+            z: endWorld.z,
+            homeX: endWorld.x,
+            homeZ: endWorld.z,
+            zx: 0,
+            zz: 0,
+            kind: kind.id,
+            name: quest.named || kind.name,
+            tint: kind.tint,
+            loot: kind.loot,
+            level: Math.max(cave.level, quest.minLevel || 1),
+            alive: true,
+            aggroId: null,
+            attackAt: 0
+        };
+        applyElite(boss, !!quest.elite, 0);
+        boss.boss = true;
+        boss.loot = 'boss';
+        pickWander(boss);
+        npcs.set(boss.id, boss);
+    }
+    const hasBoss = [...npcs.values()].some(npc => npc.instanceId === inst.id && npc.boss);
+    if (!hasBoss) {
+        const kind = NPC_KINDS[cave.mob] || NPC_KINDS.knight;
+        const warden = {
+            id: inst.id + '-db-end-' + cave.id,
+            instanceId: inst.id,
+            mapId,
+            dungeonId: cave.id,
+            boss: true,
+            pinned: true,
+            x: endWorld.x,
+            z: endWorld.z,
+            homeX: endWorld.x,
+            homeZ: endWorld.z,
+            zx: 0,
+            zz: 0,
+            kind: kind.id,
+            name: cave.endName || 'Warden',
+            tint: kind.tint,
+            loot: 'boss',
+            level: cave.level + 1,
+            alive: true,
+            aggroId: null,
+            attackAt: 0
+        };
+        applyElite(warden, true, 0);
+        pickWander(warden);
+        npcs.set(warden.id, warden);
+    }
+}
+
+function enterDungeonRun(player, cave) {
     let partyHit = null;
-    let ownHit = null;
+    let mine = null;
+    let openMate = null;
+    let mateCount = 0;
+    const party = player.partyId ? partyOf(player) : null;
     for (const row of instances.values()) {
         if (row.dungeonId !== cave.id || (row.mapId || '') !== (player.mapId || '')) continue;
-        if (player.partyId && row.partyId === player.partyId) partyHit = row;
+        if (party && row.partyId === player.partyId) partyHit = row;
         const members = row.members || [];
-        const owns = !row.partyId && row.ownerId === player.persistentId;
-        if (!player.partyId && (owns || members.includes(player.persistentId))) ownHit = row;
+        if (members.includes(player.persistentId) || (!row.partyId && row.ownerId === player.persistentId)) mine = row;
+        if (!party) continue;
+        let held = 0;
+        for (const other of players.values()) {
+            if (other.instanceId === row.id && party.members.includes(other.persistentId)) held += 1;
+        }
+        if (held > mateCount) {
+            mateCount = held;
+            openMate = row;
+        }
     }
-    let inst = player.partyId ? partyHit : ownHit;
+    const chapel = !!(cave.instanced || cave.id === 'chapel');
+    let inst = partyHit || (player.partyId ? openMate : null) || mine;
     if (inst) {
-        let inside = 0;
-        for (const other of players.values()) if (other.instanceId === inst.id) inside += 1;
-        if (inside >= 4) return 'That run already has four players';
+        if (chapel) {
+            let inside = 0;
+            for (const other of players.values()) if (other.instanceId === inst.id) inside += 1;
+            if (inside >= 4) return 'That run already has four players';
+        }
+        if (player.partyId && !inst.partyId) inst.partyId = player.partyId;
         if (!inst.members) inst.members = [];
         if (!inst.members.includes(player.persistentId)) inst.members.push(player.persistentId);
     } else {
@@ -8984,7 +9110,8 @@ function enterChapel(player, cave) {
             mapId: player.mapId || currentMapId()
         };
         instances.set(inst.id, inst);
-        spawnChapel(inst, cave);
+        if (chapel) spawnChapel(inst, cave);
+        else spawnInstanceMobs(inst, cave);
     }
     const spot = chapelMouth(cave);
     player.dungeonId = cave.id;
@@ -9001,7 +9128,7 @@ function enterChapel(player, cave) {
         x: spot.x,
         y: 0.2,
         z: spot.z,
-        note: 'The Drowned Chapel. Up to four in a party. Move out of the black water.'
+        note: chapel ? 'The Drowned Chapel. Up to four in a party. Move out of the black water.' : ''
     });
     const arrived = visibleNpcs(player);
     send(player.ws, { type: 'npcs', npcs: arrived });
@@ -9211,119 +9338,7 @@ function spawnCityDummies() {
 }
 
 function spawnMobsForActiveMap() {
-    const mapId = currentMapId();
-    for (const brief of listDungeons()) {
-        const dungeon = dungeonById(brief.id) || brief;
-        if (dungeon.instanced) continue;
-        const samples = dungeon.samples && dungeon.samples.length ? dungeon.samples : dungeon.points;
-        if (!samples || !samples.length) continue;
-        let travel = 0;
-        let since = 0;
-        let spawned = 0;
-        for (let i = 1; i < samples.length; i++) {
-            const step = Math.hypot(samples[i][0] - samples[i - 1][0], samples[i][1] - samples[i - 1][1]);
-            travel += step;
-            since += step;
-            if (travel < 10 || since < 9) continue;
-            const remain = routeRemain(samples, i);
-            if (remain < 8) break;
-            since = 0;
-            spawned += 1;
-            const along = samples[i];
-            const world = dungeonWorld(dungeon, along[0], along[1]);
-            const kind = NPC_KINDS[dungeon.mob] || NPC_KINDS.spider;
-            const count = dungeon.elite ? 1 : (1 + Math.floor(Math.random() * 5));
-            const pack = count > 1 ? ((mapId ? mapId + ':' : '') + 'dp-' + dungeon.id + '-' + spawned) : '';
-            for (let n = 0; n < count; n++) {
-                const at = packPoint(world, n, count);
-                const npc = {
-                    id: (mapId ? mapId + ':' : '') + 'dm-' + dungeon.id + '-' + spawned + (count > 1 ? '-' + n : ''),
-                    mapId,
-                    dungeonId: dungeon.id,
-                    pinned: true,
-                    pack,
-                    x: at.x,
-                    z: at.z,
-                    homeX: at.x,
-                    homeZ: at.z,
-                    zx: 0,
-                    zz: 0,
-                    kind: kind.id,
-                    name: kind.name,
-                    tint: kind.tint,
-                    loot: kind.loot,
-                    level: dungeon.level,
-                    alive: true,
-                    aggroId: null,
-                    attackAt: 0
-                };
-                applyElite(npc, dungeon.elite, 0);
-                if (npc.elite) npc.pack = '';
-                pickWander(npc);
-                npcs.set(npc.id, npc);
-            }
-        }
-        const end = samples[samples.length - 1];
-        const endWorld = dungeonWorld(dungeon, end[0], end[1]);
-        for (const quest of Object.values(QUESTS)) {
-            if (quest.type !== 'named' || quest.dungeonId !== dungeon.id) continue;
-            const kind = NPC_KINDS[quest.mob] || NPC_KINDS[dungeon.mob] || NPC_KINDS.spider;
-            const boss = {
-                id: (mapId ? mapId + ':' : '') + 'db-' + quest.id,
-                mapId,
-                dungeonId: dungeon.id,
-                questId: quest.id,
-                pinned: true,
-                x: endWorld.x,
-                z: endWorld.z,
-                homeX: endWorld.x,
-                homeZ: endWorld.z,
-                zx: 0,
-                zz: 0,
-                kind: kind.id,
-                name: quest.named || kind.name,
-                tint: kind.tint,
-                loot: kind.loot,
-                level: Math.max(dungeon.level, quest.minLevel || 1),
-                alive: true,
-                aggroId: null,
-                attackAt: 0
-            };
-            applyElite(boss, !!quest.elite, 0);
-            boss.boss = true;
-            boss.loot = 'boss';
-            pickWander(boss);
-            npcs.set(boss.id, boss);
-        }
-        const hasBoss = Array.from(npcs.values()).some(npc => npc.dungeonId === dungeon.id && npc.boss && (npc.mapId || '') === (mapId || ''));
-        if (!hasBoss) {
-            const kind = NPC_KINDS[dungeon.mob] || NPC_KINDS.knight;
-            const warden = {
-                id: (mapId ? mapId + ':' : '') + 'db-end-' + dungeon.id,
-                mapId,
-                dungeonId: dungeon.id,
-                boss: true,
-                pinned: true,
-                x: endWorld.x,
-                z: endWorld.z,
-                homeX: endWorld.x,
-                homeZ: endWorld.z,
-                zx: 0,
-                zz: 0,
-                kind: kind.id,
-                name: dungeon.endName || 'Warden',
-                tint: kind.tint,
-                loot: 'boss',
-                level: dungeon.level + 1,
-                alive: true,
-                aggroId: null,
-                attackAt: 0
-            };
-            applyElite(warden, true, 0);
-            pickWander(warden);
-            npcs.set(warden.id, warden);
-        }
-    }
+    // Creatures are copied into a private run when a player or party enters.
 }
 
 function routeRemain(samples, index) {
