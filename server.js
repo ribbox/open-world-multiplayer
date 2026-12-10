@@ -6950,6 +6950,12 @@ wss.on('connection', (ws) => {
                 const cave = dungeonById(player.dungeonId);
                 if (!cave) player.dungeonId = '';
                 else {
+                    // A move from the overworld portal is still in flight when the entrance is set.
+                    // Clamping that spot picks whichever end of the path is nearer, often the back.
+                    if (Math.hypot(player.x - prevX, player.z - prevZ) > 80) {
+                        player.x = prevX;
+                        player.z = prevZ;
+                    }
                     const held = dungeonClamp(cave, player.x, player.z);
                     if (dungeonBlocked(cave, prevX, prevZ, held.x, held.z)) {
                         const back = dungeonClamp(cave, prevX, prevZ);
