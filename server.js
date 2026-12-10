@@ -18,7 +18,7 @@ const PORT = process.env.PORT || 3000;
 const GATHER_RANGE = 3.2;
 const GATHER_COOLDOWN_MS = 400;
 const COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f1c40f', '#9b59b6', '#e67e22', '#1abc9c', '#ec4899'];
-const worldRules = { hpBase: 6, hpPerLevel: 4, grayLevels: 5, xpPerMobLevel: 20, xpLevelScale: 250, spawnPerMin: 4, spawnCap: 8 };
+const worldRules = { hpBase: 6, hpPerLevel: 4, grayLevels: 5, xpPerMobLevel: 20, xpLevelScale: 250, spawnPerMin: 4, spawnCap: 8, dungeonResetMin: 5 };
 let lootTables = null;
 
 const dataDir = path.join(__dirname, 'data');
@@ -1472,6 +1472,7 @@ function syncQuestActors(now) {
     for (const [id, quest] of Object.entries(QUESTS)) {
         if (quest.type === 'named') {
             const mobs = [...npcs.values()].filter(npc => npc.questId === id);
+            if (mobs.some(npc => npc.dungeonId || npc.instanceId)) continue;
             if (!someoneNeeds(id)) {
                 for (const npc of mobs) if (!npc.alive) dropQuestMob(npc);
                 continue;
@@ -6506,6 +6507,7 @@ function tickNpcs() {
         const popNpcMap = pushMap(npc.mapId);
         try {
         if (!npc.alive) {
+            if (npc.dungeonId) continue;
             if (npc.herd) {
                 const crowded = aliveKindNear(npc.homeX, npc.homeZ, npc.kind, 70, npc.mapId) >= 6;
                 if (!herdStillNeeded(npc) || crowded) {
@@ -6703,6 +6705,7 @@ function tickNpcs() {
         }
     }
 
+    tickDungeonResets(now);
     tickChapelBosses(now);
     tickHazards(now);
 
@@ -8495,6 +8498,7 @@ function defaultWorldConfig() {
         xpLevelScale: 250,
         spawnPerMin: 4,
         spawnCap: 8,
+        dungeonResetMin: 5,
         adminPassword: '',
         loot: JSON.parse(JSON.stringify(LOOT_TABLES)),
         zones: [],
@@ -8878,7 +8882,11 @@ function tellInstance(instanceId, data) {
     }
 }
 
-function clearInstanceIfEmpty(instanceId) {
+function clearInstanceIfEmpty() {
+    // A cleared run stays until tickDungeonResets. Going back in before then keeps the same creatures.
+}
+
+function destroyInstance(instanceId) {
     if (!instanceId) return;
     for (const player of players.values()) {
         if (player.instanceId === instanceId) return;
@@ -8950,18 +8958,31 @@ function chapelMouth(cave) {
 }
 
 function enterChapel(player, cave) {
-    let inst = null;
-    if (player.partyId) {
-        for (const row of instances.values()) {
-            if (row.dungeonId === cave.id && row.partyId === player.partyId && (row.mapId || '') === (player.mapId || '')) inst = row;
-        }
+    let partyHit = null;
+    let ownHit = null;
+    for (const row of instances.values()) {
+        if (row.dungeonId !== cave.id || (row.mapId || '') !== (player.mapId || '')) continue;
+        if (player.partyId && row.partyId === player.partyId) partyHit = row;
+        const members = row.members || [];
+        const owns = !row.partyId && row.ownerId === player.persistentId;
+        if (!player.partyId && (owns || members.includes(player.persistentId))) ownHit = row;
     }
+    let inst = player.partyId ? partyHit : ownHit;
     if (inst) {
         let inside = 0;
         for (const other of players.values()) if (other.instanceId === inst.id) inside += 1;
         if (inside >= 4) return 'That run already has four players';
+        if (!inst.members) inst.members = [];
+        if (!inst.members.includes(player.persistentId)) inst.members.push(player.persistentId);
     } else {
-        inst = { id: 'i' + (instanceSeq++), dungeonId: cave.id, partyId: player.partyId || '', mapId: player.mapId || currentMapId() };
+        inst = {
+            id: 'i' + (instanceSeq++),
+            dungeonId: cave.id,
+            partyId: player.partyId || '',
+            ownerId: player.partyId ? '' : player.persistentId,
+            members: [player.persistentId],
+            mapId: player.mapId || currentMapId()
+        };
         instances.set(inst.id, inst);
         spawnChapel(inst, cave);
     }
@@ -9030,6 +9051,81 @@ function tickHazards(now) {
             send(player.ws, { type: 'hurt', damage: 6, absorbed: 0, attacker: 'Black water', ...statsOf(player) });
             if (player.hp <= 0) becomeGhost(player, now);
         }
+    }
+}
+
+function dungeonResetMs() {
+    return Math.max(0, Number(worldRules.dungeonResetMin) || 0) * 60 * 1000;
+}
+
+function playersInDungeon(mapId, dungeonId, instanceId) {
+    let count = 0;
+    for (const player of players.values()) {
+        if ((player.dungeonId || '') !== (dungeonId || '')) continue;
+        if ((player.instanceId || '') !== (instanceId || '')) continue;
+        if (!instanceId && (player.mapId || '') !== (mapId || '')) continue;
+        count += 1;
+    }
+    return count;
+}
+
+function reviveSharedDungeon(mapId, dungeonId) {
+    for (const npc of npcs.values()) {
+        if (npc.instanceId || npc.alive || npc.dungeonId !== dungeonId) continue;
+        if ((npc.mapId || '') !== (mapId || '')) continue;
+        npc.alive = true;
+        npc.hp = npc.maxHp;
+        if (Number.isFinite(npc.homeX)) npc.x = npc.homeX;
+        if (Number.isFinite(npc.homeZ)) npc.z = npc.homeZ;
+        npc.aggroId = null;
+        if (npc.threat) npc.threat.clear();
+        npc.attackAt = 0;
+        npc.respawnAt = 0;
+        pickWander(npc);
+    }
+}
+
+const dungeonEmptyAt = new Map();
+
+function tickDungeonResets(now) {
+    const wait = dungeonResetMs();
+    const seen = new Set();
+    for (const npc of npcs.values()) {
+        if (!npc.dungeonId || npc.instanceId) continue;
+        const key = (npc.mapId || '') + '|' + npc.dungeonId;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const token = 's|' + key;
+        if (playersInDungeon(npc.mapId || '', npc.dungeonId, '')) {
+            dungeonEmptyAt.delete(token);
+            continue;
+        }
+        let dead = false;
+        for (const other of npcs.values()) {
+            if (other.instanceId || other.alive || other.dungeonId !== npc.dungeonId) continue;
+            if ((other.mapId || '') !== (npc.mapId || '')) continue;
+            dead = true;
+            break;
+        }
+        if (!dead) {
+            dungeonEmptyAt.delete(token);
+            continue;
+        }
+        if (!dungeonEmptyAt.has(token)) dungeonEmptyAt.set(token, now);
+        if (now - dungeonEmptyAt.get(token) < wait) continue;
+        dungeonEmptyAt.delete(token);
+        reviveSharedDungeon(npc.mapId || '', npc.dungeonId);
+    }
+    for (const inst of [...instances.values()]) {
+        const token = 'i|' + inst.id;
+        if (playersInDungeon(inst.mapId || '', inst.dungeonId, inst.id)) {
+            dungeonEmptyAt.delete(token);
+            continue;
+        }
+        if (!dungeonEmptyAt.has(token)) dungeonEmptyAt.set(token, now);
+        if (now - dungeonEmptyAt.get(token) < wait) continue;
+        dungeonEmptyAt.delete(token);
+        destroyInstance(inst.id);
     }
 }
 
@@ -9463,6 +9559,7 @@ function sanitizeWorld(input) {
         xpLevelScale: clampNum(src.xpLevelScale, 250, 50, 1000),
         spawnPerMin: clampNum(src.spawnPerMin, 4, 0, 30),
         spawnCap: clampNum(src.spawnCap, 8, 0, 40),
+        dungeonResetMin: clampNum(src.dungeonResetMin, 5, 0, 180),
         adminPassword: typeof src.adminPassword === 'string' ? src.adminPassword.slice(0, 64) : '',
         loot: sanitizeLoot(src.loot),
         zones: first.zones,
@@ -9572,6 +9669,7 @@ function publicWorld() {
         xpLevelScale: worldRules.xpLevelScale,
         spawnPerMin: worldRules.spawnPerMin,
         spawnCap: worldRules.spawnCap,
+        dungeonResetMin: worldRules.dungeonResetMin,
         bounds: worldShape(),
         zones: listDesignedZones(),
         roads: listRoads(),
@@ -9595,6 +9693,7 @@ function applyLoaded(config) {
     worldRules.xpLevelScale = config.xpLevelScale;
     worldRules.spawnPerMin = config.spawnPerMin;
     worldRules.spawnCap = config.spawnCap;
+    worldRules.dungeonResetMin = config.dungeonResetMin;
     const maps = config.maps && config.maps.length ? config.maps : [{
         id: 'mstart',
         name: 'Starting lands',

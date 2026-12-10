@@ -119,6 +119,8 @@
                 <input id="spawnPerMin" type="number" min="0" max="30">
                 <label>Most mobs in one of those areas</label>
                 <input id="spawnCap" type="number" min="0" max="40">
+                <label>Minutes after a dungeon is empty before its creatures return. They stay down while anyone is still inside. The wait starts when the last person leaves.</label>
+                <input id="dungeonResetMin" type="number" min="0" max="180">
                 <h3>Zone theme by mob</h3>
                 <p>A zone is painted from its own mob. Forest, plains, swamp, desert, hills, ice, town, and hell are the ground types. Quest mobs that spawn into a zone do not change it.</p>
                 <div id="themeMap"></div>
@@ -2336,6 +2338,7 @@
                 xpLevelScale: config.xpLevelScale,
                 spawnPerMin: config.spawnPerMin,
                 spawnCap: config.spawnCap,
+                dungeonResetMin: config.dungeonResetMin,
                 bounds: config.bounds,
                 zones: config.zones || [],
                 roads: config.roads || [],
@@ -2469,6 +2472,8 @@
             document.getElementById('xpLevelScale').value = config.xpLevelScale == null ? 250 : config.xpLevelScale;
             document.getElementById('spawnPerMin').value = config.spawnPerMin == null ? 4 : config.spawnPerMin;
             document.getElementById('spawnCap').value = config.spawnCap == null ? 8 : config.spawnCap;
+            if (config.dungeonResetMin == null) config.dungeonResetMin = 5;
+            document.getElementById('dungeonResetMin').value = config.dungeonResetMin;
             document.getElementById('worldHalf').value = config.bounds.half;
             document.getElementById('worldEdge').value = config.bounds.edge || 'hills';
             document.getElementById('swimDistance').value = config.bounds.swim;
@@ -2476,7 +2481,7 @@
         }
         function fillRules() {
             applyRuleFields();
-            for (const id of ['hpBase', 'hpPerLevel', 'grayLevels', 'xpPerMobLevel', 'xpLevelScale', 'spawnPerMin', 'spawnCap']) {
+            for (const id of ['hpBase', 'hpPerLevel', 'grayLevels', 'xpPerMobLevel', 'xpLevelScale', 'spawnPerMin', 'spawnCap', 'dungeonResetMin']) {
                 document.getElementById(id).addEventListener('change', () => { config[id] = Number(document.getElementById(id).value); });
             }
             document.getElementById('worldHalf').addEventListener('change', () => { config.bounds.half = Number(document.getElementById('worldHalf').value); draw(); });
