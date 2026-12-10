@@ -75,7 +75,7 @@
                 <button type="button" id="tabGrips">Holds</button>
             </div>
             <div id="panelMap">
-                <p>Drag the map to move it, and scroll to zoom. Draw a zone or the world edge. A zone that crosses the coast is cut back to the shoreline. Chop tree and Mine rock can be gathered. Tree and Rock are scenery and cannot. Place a camp, then choose its buildings. Every camp has an innkeeper. Mark one camp as the travel inn. Only that inn can send players to another map. Shop, trainer, quest giver, and market broker are optional. A market broker opens the market board. The Road tool connects two camps. Click the first camp, add bends if you need them, click the next camp, then Finish outline. Straight or organic applies to each new stretch. Click Organic again to pick the next bend. Select a finished side, road, or dungeon stretch to cycle through them. Erase removes the single tree, rock, herb, or camp you click. Undo takes back the last change.</p>
+                <p>Drag the map to move it, and scroll to zoom. Draw a zone or the world edge. A zone that crosses the coast is cut back to the shoreline. Chop tree and Mine rock can be gathered. Tree and Rock are scenery and cannot. Place a camp, then choose its buildings. Every camp has an innkeeper. Mark one camp as the travel inn. Only that inn can send players to another map. Shop, trainer, quest giver, and market broker are optional. A market broker opens the market board. The Road tool connects two camps. Click the first camp, add bends if you need them, click the next camp, then Finish outline. Straight or organic applies to each new stretch. Click Organic again to pick the next bend. Select a finished side, road, or dungeon stretch to cycle through them. Select also drags a point. Add point inserts a bend on the zone, world edge, or road you click, including one you are still drawing. Remove point deletes that bend. A road keeps the camp at each end. Erase removes the single tree, rock, herb, or camp you click. Undo takes back the last change.</p>
                 <div class="row">
                     <button type="button" id="editZones" class="on">Zones</button>
                     <button type="button" id="editBounds">World edge</button>
@@ -157,7 +157,7 @@
                 <div id="questForm"></div>
             </div>
             <div id="panelDungeons" hidden>
-                <p>A dungeon is a cave. Players stay on the path you draw; the cavern around it steps up, then opens wider and taller. Place its portal on the world map. Draw the route on the route map: the first point is the entrance inside, the last point is the end. Select a stretch and click it to cycle straight, left and right bows, a wide bow, an S, and a late bend. None of those hook back on themselves. Rocks, roots, and pillars sit on the edge and block the path. Quests marked with this dungeon are finished inside and handed in to the end NPC.</p>
+                <p>A dungeon is a cave. Players stay on the path you draw; the cavern around it steps up, then opens wider and taller. Place its portal on the world map. Draw the route on the route map: the first point is the entrance inside, the last point is the end. Select a stretch and click it to cycle straight, left and right bows, a wide bow, an S, and a late bend. None of those hook back on themselves. Add point inserts a bend on the route. Remove point deletes the one you click. The entrance and the end stay while only two points remain. Rocks, roots, and pillars sit on the edge and block the path. Quests marked with this dungeon are finished inside and handed in to the end NPC.</p>
                 <button type="button" id="addDungeon">New dungeon</button>
                 <div id="dungeonList"></div>
                 <div id="dungeonForm"></div>
@@ -983,6 +983,157 @@
             });
             return best;
         }
+        function copyInto(dest, src) {
+            dest.length = 0;
+            for (const point of src) dest.push(point.slice());
+        }
+        function grabLimit() { return 18 / view.scale; }
+        function segmentHit(points, edges, x, z, closed, limit) {
+            if (!points || points.length < 2) return null;
+            const count = closed ? points.length : points.length - 1;
+            let best = null;
+            for (let i = 0; i < count; i++) {
+                const part = segmentCurve(points[i], points[(i + 1) % points.length], edges && edges[i]);
+                for (let s = 1; s < part.length; s++) {
+                    const ax = part[s - 1][0];
+                    const az = part[s - 1][1];
+                    const bx = part[s][0];
+                    const bz = part[s][1];
+                    const dx = bx - ax;
+                    const dz = bz - az;
+                    const len2 = dx * dx + dz * dz || 1;
+                    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2));
+                    const px = ax + dx * t;
+                    const pz = az + dz * t;
+                    const dist = Math.hypot(x - px, z - pz);
+                    if (dist <= limit && (!best || dist < best.dist)) best = { index: i, x: px, z: pz, dist };
+                }
+            }
+            return best;
+        }
+        function lineRows() {
+            const rows = [];
+            if (draft.length) rows.push({ kind: 'draft', points: draft, edges: draftEdges, closed: false, cap: 80, label: 'outline', write(edges) { draftEdges = edges; } });
+            if (roadDraft.length) rows.push({ kind: 'roadDraft', points: roadDraft, edges: roadEdges, closed: false, cap: 24, label: 'road', write(edges) { roadEdges = edges; } });
+            const bounds = config && config.bounds;
+            if (bounds && bounds.points && bounds.points.length >= 3) rows.push({ kind: 'bounds', owner: bounds, points: bounds.points, edges: bounds.edges, closed: true, cap: 80, label: 'world edge', write(edges) { bounds.edges = edges; } });
+            (config && config.zones || []).forEach((zone, index) => {
+                if (!zone.points || zone.points.length < 3) return;
+                rows.push({ kind: 'zone', zoneIndex: index, owner: zone, points: zone.points, edges: zone.edges, closed: true, cap: 80, label: zone.name || 'zone', write(edges) { zone.edges = edges; } });
+            });
+            (config && config.roads || []).forEach(road => {
+                if (!road.points || road.points.length < 2) return;
+                rows.push({ kind: 'road', owner: road, points: road.points, edges: road.edges, closed: false, cap: 24, label: 'road', write(edges) { road.edges = edges; } });
+            });
+            return rows;
+        }
+        function closestOf(x, z, seek) {
+            const limit = grabLimit();
+            let best = null;
+            for (const row of lineRows()) {
+                const drafting = row.kind === 'draft' || row.kind === 'roadDraft';
+                const take = (dist, extra) => {
+                    if (dist > limit) return;
+                    if (!best || dist < best.dist - 0.01 || (dist <= best.dist + 0.01 && drafting && !best.drafting)) {
+                        best = Object.assign({}, row, extra, { dist, drafting });
+                    }
+                };
+                if (seek === 'point') {
+                    row.points.forEach((point, index) => take(Math.hypot(point[0] - x, point[1] - z), { index }));
+                } else if (row.points.length >= 2) {
+                    const hit = segmentHit(row.points, row.edges, x, z, row.closed, limit);
+                    if (hit) take(hit.dist, { hit });
+                }
+            }
+            return best;
+        }
+        function liveEdges(points, edges, closed, write) {
+            const need = closed ? points.length : Math.max(0, points.length - 1);
+            if (edges && edges.length === need) return edges;
+            const next = [];
+            for (let i = 0; i < need; i++) next.push(cleanEdge(edges && edges[i]));
+            write(next);
+            return next;
+        }
+        function insertOn(row, x, z) {
+            if (row.points.length >= row.cap) return 'full';
+            const edges = liveEdges(row.points, row.edges, row.closed, row.write);
+            const index = row.hit.index;
+            const point = [Math.round(x), Math.round(z)];
+            const a = row.points[index];
+            const b = row.points[(index + 1) % row.points.length];
+            if ((point[0] === a[0] && point[1] === a[1]) || (point[0] === b[0] && point[1] === b[1])) return 'close';
+            const style = cleanEdge(edges[index]);
+            row.points.splice(index + 1, 0, point);
+            edges.splice(index + 1, 0, style);
+            return 'ok';
+        }
+        function removeAt(row) {
+            const openDraft = row.kind === 'draft' || row.kind === 'roadDraft';
+            if (row.kind === 'road' && (row.index === 0 || row.index === row.points.length - 1)) return 'end';
+            if (row.points.length <= (row.closed ? 3 : openDraft ? 0 : 2)) return 'min';
+            const edges = liveEdges(row.points, row.edges, row.closed, row.write);
+            const index = row.index;
+            row.points.splice(index, 1);
+            if (row.closed) edges.splice(index, 1);
+            else if (index === 0) edges.shift();
+            else edges.splice(index - 1, 1);
+            return 'ok';
+        }
+        function refitZone(zone) {
+            const fitted = coastFit(zone.points, zone.edges);
+            if (!fitted) return false;
+            if (fitted.cut) {
+                zone.points = fitted.points;
+                zone.edges = fitted.edges;
+                zone.camps = (zone.camps || []).filter(camp => inside(camp.x, camp.z, fitted.points));
+                zone.nodes = (zone.nodes || []).filter(node => inside(node.x, node.z, fitted.points));
+                return 'cut';
+            }
+            return true;
+        }
+        function pointOwner(grab) {
+            if (grab.kind === 'draft') return { points: draft, edges: draftEdges };
+            if (grab.kind === 'roadDraft') return { points: roadDraft, edges: roadEdges };
+            return grab.owner;
+        }
+        function editLine(row, mode) {
+            if (!row) {
+                note(mode === 'add' ? 'Click a zone, world edge, or road line' : 'Click a point on a zone, world edge, or road');
+                return;
+            }
+            if (mode === 'add' && row.points.length >= row.cap) {
+                note('That line already has ' + row.cap + ' points');
+                return;
+            }
+            remember();
+            const result = mode === 'add' ? insertOn(row, row.hit.x, row.hit.z) : removeAt(row);
+            if (result !== 'ok') {
+                undoStack.pop();
+                if (result === 'close') note('Too close to an existing point');
+                else if (result === 'end') note('A road keeps the camp at each end');
+                else if (result === 'full') note('That line already has ' + row.cap + ' points');
+                else note(row.closed ? 'Keep at least three points' : 'Keep at least two points');
+                return;
+            }
+            if (row.kind === 'zone') {
+                selected = row.zoneIndex;
+                const fitted = refitZone(row.owner);
+                if (!fitted) {
+                    undo();
+                    note('That stays outside the coast');
+                    return;
+                }
+                renderZones();
+                renderFields();
+                draw();
+                note((mode === 'add' ? 'Point added on ' : 'Point removed from ') + row.label + (fitted === 'cut' ? '. Zone trimmed to the coast' : ''));
+                return;
+            }
+            if (row.kind === 'road') renderRoads();
+            draw();
+            note((mode === 'add' ? 'Point added on the ' : 'Point removed from the ') + row.label);
+        }
         function addZone(points, edges) {
             const id = 'z' + Math.random().toString(36).slice(2, 7);
             config.zones.push({ id, name: 'New zone', points, edges, mob: 'boar', level: 1, hp: 0, loot: 'hide', perMin: 4, cap: 8, camps: [], nodes: [] });
@@ -1054,7 +1205,7 @@
             if (drawing === 'bounds') return config.bounds;
             return zone();
         }
-        const toolNames = [['draw', 'Draw'], ['select', 'Select'], ['road', 'Road'], ['camp', 'Camp'], ['tree', 'Chop tree'], ['rock', 'Mine rock'], ['plain-tree', 'Tree'], ['plain-rock', 'Rock'], ['herb', 'Herb'], ['sulfur', 'Sulfur'], ['erase', 'Erase']];
+        const toolNames = [['draw', 'Draw'], ['select', 'Select'], ['add-point', 'Add point'], ['remove-point', 'Remove point'], ['road', 'Road'], ['camp', 'Camp'], ['tree', 'Chop tree'], ['rock', 'Mine rock'], ['plain-tree', 'Tree'], ['plain-rock', 'Rock'], ['herb', 'Herb'], ['sulfur', 'Sulfur'], ['erase', 'Erase']];
         const tools = document.getElementById('tools');
         for (const [id, label] of toolNames) {
             const button = document.createElement('button');
@@ -1183,18 +1334,24 @@
                 arm = { x: event.clientX, y: event.clientY, vx: view.x, vz: view.z };
                 return;
             }
-            const current = activeOutline();
-            if (tool === 'select' && current && current.points) {
-                const index = nearest(current.points, spot.x, spot.z, 18 / view.scale);
-                if (index >= 0) {
+            if (tool === 'select' && config) {
+                const grab = closestOf(spot.x, spot.z, 'point');
+                if (grab) {
                     remember();
+                    if (grab.kind === 'zone') {
+                        selected = grab.zoneIndex;
+                        renderZones();
+                        renderFields();
+                    }
+                    const owner = pointOwner(grab);
                     drag = {
                         mode: 'point',
                         saved: true,
-                        index,
-                        outline: current,
-                        points: current.points.map(point => point.slice()),
-                        edges: (current.edges || []).slice()
+                        kind: grab.kind,
+                        index: grab.index,
+                        outline: owner,
+                        points: grab.points.map(point => point.slice()),
+                        edges: (grab.edges || []).slice()
                     };
                     return;
                 }
@@ -1203,11 +1360,12 @@
         });
         window.addEventListener('mouseup', () => {
             if (drag && drag.mode === 'pan') swallowClick = true;
-            if (drag && drag.mode === 'point' && drag.outline && drawing === 'zone') {
+            if (drag && drag.mode === 'point' && drag.kind === 'zone' && drag.outline) {
                 const fitted = coastFit(drag.outline.points, drag.outline.edges);
                 if (!fitted) {
-                    drag.outline.points = drag.points;
-                    drag.outline.edges = drag.edges;
+                    copyInto(drag.outline.points, drag.points);
+                    if (drag.outline.edges) copyInto(drag.outline.edges, drag.edges);
+                    else drag.outline.edges = drag.edges.slice();
                     note('That stays outside the coast');
                 } else if (fitted.cut) {
                     drag.outline.points = fitted.points;
@@ -1218,14 +1376,28 @@
                     renderFields();
                 }
             }
+            if (drag && drag.mode === 'point' && drag.kind === 'road' && drag.outline) {
+                const pts = drag.outline.points;
+                if (drag.index === 0 || drag.index === pts.length - 1) {
+                    const camp = snapCamp(pts[drag.index][0], pts[drag.index][1]);
+                    const other = drag.index === 0 ? pts[pts.length - 1] : pts[0];
+                    const snapped = camp ? [Math.round(camp.x), Math.round(camp.z)] : null;
+                    if (!snapped || (snapped[0] === other[0] && snapped[1] === other[1])) {
+                        copyInto(pts, drag.points);
+                        note(snapped ? 'Connect two different camps' : 'Keep that end on a camp');
+                    } else pts[drag.index] = snapped;
+                }
+            }
             if (drag && drag.mode === 'route' && drag.saved) {
                 const dungeon = currentDungeon();
                 if (dungeon && JSON.stringify(dungeon.points) === JSON.stringify(drag.points)) undoStack.pop();
+                else swallowClick = true;
             }
             if (drag && drag.mode === 'point' && drag.saved && drag.outline) {
                 const same = JSON.stringify(drag.outline.points) === JSON.stringify(drag.points)
                     && JSON.stringify(drag.outline.edges || []) === JSON.stringify(drag.edges || []);
                 if (same) undoStack.pop();
+                else swallowClick = true;
             }
             drag = null;
             arm = null;
@@ -1300,6 +1472,10 @@
                 roadDraft.push(next);
                 draw();
                 note(camp ? 'On a camp. Add bends or click the next camp, then Finish outline.' : 'Bend added. The road still needs to end on a camp.');
+                return;
+            }
+            if (tool === 'add-point' || tool === 'remove-point') {
+                editLine(tool === 'add-point' ? closestOf(spot.x, spot.z, 'line') : closestOf(spot.x, spot.z, 'point'), tool === 'add-point' ? 'add' : 'remove');
                 return;
             }
             if (tool === 'select') {
@@ -1470,6 +1646,33 @@
                 note('Bend added. The last point is the end.');
                 return;
             }
+            if (routeTool === 'add-point') {
+                if (dungeon.points.length < 2) { note('Draw at least two points first'); return; }
+                if (dungeon.points.length >= 18) { note('A route stops at 18 points'); return; }
+                const edges = liveEdges(dungeon.points, dungeon.edges, false, next => { dungeon.edges = next; });
+                const hit = segmentHit(dungeon.points, edges, spot.x, spot.z, false, Math.max(6, 18 / view.scale));
+                if (!hit) { note('Click the route'); return; }
+                remember();
+                const result = insertOn({ points: dungeon.points, edges, closed: false, cap: 18, hit, write(next) { dungeon.edges = next; } }, hit.x, hit.z);
+                if (result !== 'ok') {
+                    undoStack.pop();
+                    note(result === 'close' ? 'Too close to an existing point' : 'A route stops at 18 points');
+                    return;
+                }
+                draw();
+                note('Point added');
+                return;
+            }
+            if (routeTool === 'remove-point') {
+                const vertex = nearest(dungeon.points, spot.x, spot.z, Math.max(4, 18 / view.scale));
+                if (vertex < 0) { note('Click a point'); return; }
+                if (dungeon.points.length <= 2) { note('Keep the entrance and the end'); return; }
+                remember();
+                removeAt({ kind: 'dungeon', points: dungeon.points, edges: dungeon.edges, closed: false, index: vertex, write(next) { dungeon.edges = next; } });
+                draw();
+                note('Point removed');
+                return;
+            }
             if (routeTool === 'erase') {
                 let best = -1;
                 let dist = 4;
@@ -1487,9 +1690,7 @@
                 const vertex = nearest(dungeon.points, spot.x, spot.z, 4);
                 if (vertex >= 0 && dungeon.points.length > 2) {
                     remember();
-                    dungeon.points.splice(vertex, 1);
-                    if (vertex === 0) dungeon.edges.shift();
-                    else dungeon.edges.splice(Math.max(0, vertex - 1), 1);
+                    removeAt({ kind: 'dungeon', points: dungeon.points, edges: dungeon.edges, closed: false, index: vertex, write(next) { dungeon.edges = next; } });
                     draw();
                     note('Bend removed');
                     return;
@@ -1605,7 +1806,7 @@
             form.appendChild(row);
             const tools = document.createElement('div');
             tools.className = 'row';
-            for (const [id, label] of [['draw', 'Draw'], ['select', 'Select'], ['rock', 'Rock'], ['root', 'Root'], ['pillar', 'Pillar'], ['erase', 'Erase']]) {
+            for (const [id, label] of [['draw', 'Draw'], ['select', 'Select'], ['add-point', 'Add point'], ['remove-point', 'Remove point'], ['rock', 'Rock'], ['root', 'Root'], ['pillar', 'Pillar'], ['erase', 'Erase']]) {
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.textContent = label;
