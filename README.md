@@ -64,6 +64,18 @@ npm install
 node server.js
 ```
 
+Three.js is pinned in `package.json` and served from `/vendor/three` (no CDN). Starter NPC models load first; higher-zone creatures, bayou tiles, and capital landmarks load on demand. Run `npm test` for unit tests on XP, loot, quest progress, auth, and save helpers.
+
+```bash
+npm test
+```
+
+### Code layout
+- `lib/` — pure game rules, loot tables, quest progress (shared with tests)
+- `server/` — persistence (atomic `save.json`) and auth helpers
+- `client/npc-files.js` — NPC model paths and eager-load list
+- `server.js` / `index.html` — still own the live loop; new logic should land in the folders above when practical
+
 ## Controls
 - W/S or the arrow keys: move. A/D or Left/Right: turn. Turning eases in, and the camera swings behind you unless the right mouse button is held. Click the world to take the keys back after typing in chat. A low step does not trap you, and if a prop pins you, you are pushed back to open ground.
 - Space: jump, Shift: sprint

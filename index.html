@@ -947,8 +947,8 @@
     <script type="importmap">
     {
         "imports": {
-            "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
-            "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            "three": "/vendor/three/build/three.module.js",
+            "three/addons/": "/vendor/three/examples/jsm/"
         }
     }
     </script>
@@ -1511,6 +1511,7 @@
         import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
         import { chunkResources, CHUNK_SIZE, terrainHeight, WATER_LEVEL, ZONE_SIZE, WORLD_RADIUS, zoneAt, zoneName, zoneNpc, zoneCamp, clampWorld, worldBounds, sellPrice, itemRarity, FOG_CELL, fogCellsAround, applyWorldConfig, designedZoneAt, listDesignedZones, listRoads, blocksClimb, waterAt, swimRange, curvePoints, worldShape, boundaryInset, campYaw, campSpot, roadAt, listDungeons, dungeonById, dungeonWorld, dungeonLocal, dungeonClamp, dungeonBlocked, dungeonTravel, DUNGEON_HALF, CITY_RADIUS, groundThemeAt } from './worldgen.js';
         import { iconIndex } from './icons.js';
+        import { NPC_FILES, NPC_EAGER_KINDS, CREATURE_HEIGHT } from './client/npc-files.js';
 
         const loadingLabel = document.getElementById('loadingLabel');
         if (loadingLabel) loadingLabel.textContent = 'Loading the world';
@@ -2976,19 +2977,28 @@
             let castleTemplate = null;
             let chapelTemplate = null;
             let lastCamps = null;
-            let structureLoads = 6;
+            let structureLoads = 4;
             function structureReady() {
                 structureLoads -= 1;
                 if (structureLoads > 0) return;
                 if (lastCamps) spawnCamps(lastCamps);
                 if (chestTemplate) restyleChests();
             }
+            function landmarkReady() {
+                if (lastCamps) spawnCamps(lastCamps);
+            }
             loader.load('/models/camp.glb', (gltf) => { campTemplate = fitProp(gltf.scene); structureReady(); }, undefined, () => structureReady());
             loader.load('/models/inn.glb', (gltf) => { innTemplate = fitProp(gltf.scene); structureReady(); }, undefined, () => structureReady());
             loader.load('/models/cabin.glb', (gltf) => { cabinTemplate = fitProp(gltf.scene); structureReady(); }, undefined, () => structureReady());
             loader.load('/models/chest.glb', (gltf) => { chestTemplate = fitProp(gltf.scene); structureReady(); }, undefined, () => structureReady());
-            loader.load('/models/castle.glb', (gltf) => { castleTemplate = fitProp(gltf.scene); structureReady(); }, undefined, () => structureReady());
-            loader.load('/models/chapel.glb', (gltf) => { chapelTemplate = fitProp(gltf.scene); structureReady(); }, undefined, () => structureReady());
+            // Capital landmarks are large; load after the starter structures.
+            const deferLandmark = typeof requestIdleCallback === 'function'
+                ? (fn) => requestIdleCallback(fn, { timeout: 2500 })
+                : (fn) => setTimeout(fn, 400);
+            deferLandmark(() => {
+                loader.load('/models/castle.glb', (gltf) => { castleTemplate = fitProp(gltf.scene); landmarkReady(); }, undefined, () => {});
+                loader.load('/models/chapel.glb', (gltf) => { chapelTemplate = fitProp(gltf.scene); landmarkReady(); }, undefined, () => {});
+            });
 
             // Each NPC kind is a file in /models.
             const npcModels = new Map();
@@ -3024,30 +3034,10 @@
             targetRing.visible = false;
             scene.add(targetRing);
 
-            const NPC_FILES = {
-                boar: '/models/wild_pigboar_meshy.glb',
-                wolf: '/models/low_poly_wolf.glb',
-                spider: '/models/low-poly_spider.glb',
-                ogre: '/models/ogre.glb',
-                'ogre-caster': '/models/ogre-caster.glb',
-                bandit: '/models/bandit.glb',
-                wisp: '/models/wisp.glb',
-                knight: '/models/knight.glb',
-                cultist: '/models/cultist.glb',
-                shop: '/models/merchant.glb',
-                inn: '/models/innkeeper.glb',
-                bank: '/models/banker.glb',
-                quest: '/models/questgiver.glb',
-                trainer: '/models/trainer.glb',
-                broker: '/models/broker.glb'
-            };
-            const NPC_MODEL_KINDS = ['boar', 'wolf', 'spider', 'bandit', 'ogre', 'ogre-caster', 'wisp', 'knight', 'cultist', 'shop', 'inn', 'bank', 'trainer', 'broker', 'quest'];
             const npcClips = new Map();
-            let npcLoadsLeft = NPC_MODEL_KINDS.length;
-            function finishNpcModels() {
-                npcLoadsLeft -= 1;
-                if (npcLoadsLeft > 0) return;
-                npcModelsReady = npcModels.size > 0;
+            const npcLoading = new Set();
+            let npcEagerLeft = NPC_EAGER_KINDS.length;
+            function flushPendingNpcSpawns() {
                 try {
                     if (pendingNpcs) syncNpcs(pendingNpcs);
                     if (pendingNpcNear && pendingNpcNear.length) {
@@ -3059,7 +3049,50 @@
                 } catch (err) {
                     console.warn('NPC spawn failed', err);
                 }
-                console.log('NPC models loaded', npcModels.size);
+            }
+            function finishNpcModels(kind) {
+                if (NPC_EAGER_KINDS.includes(kind)) {
+                    npcEagerLeft -= 1;
+                    if (npcEagerLeft > 0) return;
+                    npcModelsReady = npcModels.size > 0;
+                    flushPendingNpcSpawns();
+                    console.log('NPC starter models loaded', npcModels.size);
+                    return;
+                }
+                flushPendingNpcSpawns();
+            }
+            function loadNpcKind(kind) {
+                if (!kind || npcModels.has(kind) || npcLoading.has(kind)) return;
+                npcLoading.add(kind);
+                notePacked(NPC_FILES[kind] || ('/models/' + kind + '.glb'));
+                loader.load(
+                    NPC_FILES[kind] || ('/models/' + kind + '.glb'),
+                    (gltf) => {
+                        const yaw = kind === 'spider' ? -Math.PI / 2 : kind === 'wolf' ? Math.PI : 0;
+                        groundCreature(gltf.scene, CREATURE_HEIGHT[kind] || 1.4, yaw);
+                        if (NPC_FILES[kind]) gltf.scene.userData.noGait = true;
+                        if (gltf.animations && gltf.animations.length) {
+                            npcClips.set(gltf.scene, gltf.animations);
+                            gltf.scene.userData.noGait = true;
+                        }
+                        if (kind === 'wolf') paintParts(gltf.scene, kind);
+                        npcModels.set(kind, gltf.scene);
+                        npcLoading.delete(kind);
+                        finishNpcModels(kind);
+                    },
+                    undefined,
+                    (err) => {
+                        console.warn('NPC model failed', kind, err);
+                        npcLoading.delete(kind);
+                        finishNpcModels(kind);
+                    }
+                );
+            }
+            function ensureNpcKinds(kinds) {
+                for (const kind of kinds) {
+                    if (!kind || npcModels.has(kind)) continue;
+                    loadNpcKind(kind);
+                }
             }
             function groundCreature(model, height, yaw) {
                 if (yaw) model.rotation.y = yaw;
@@ -3221,11 +3254,6 @@
                 model.position.y -= box.min.y;
                 model.userData.foot = model.position.y;
             }
-            const CREATURE_HEIGHT = {
-                boar: 0.9, wolf: 1.05, spider: 0.62, wisp: 1.45,
-                bandit: 1.7, ogre: 2.2, 'ogre-caster': 2.05, knight: 1.85, cultist: 1.75,
-                shop: 1.7, inn: 1.7, bank: 1.72, trainer: 1.7, broker: 1.68, quest: 1.7
-            };
             const gaitRests = new Map();
             function cloneRestGeometry(geo) {
                 let rest = gaitRests.get(geo.uuid);
@@ -3458,28 +3486,7 @@
                     mesh.rotation.x = (mesh.userData.gaitRotX || 0) + swing + bend;
                 });
             }
-            for (const kind of NPC_MODEL_KINDS) {
-                loader.load(
-                    NPC_FILES[kind] || ('/models/' + kind + '.glb'),
-                    (gltf) => {
-                        const yaw = kind === 'spider' ? -Math.PI / 2 : kind === 'wolf' ? Math.PI : 0;
-                        groundCreature(gltf.scene, CREATURE_HEIGHT[kind] || 1.4, yaw);
-                        if (NPC_FILES[kind]) gltf.scene.userData.noGait = true;
-                        if (gltf.animations && gltf.animations.length) {
-                            npcClips.set(gltf.scene, gltf.animations);
-                            gltf.scene.userData.noGait = true;
-                        }
-                        if (kind === 'wolf') paintParts(gltf.scene, kind);
-                        npcModels.set(kind, gltf.scene);
-                        finishNpcModels();
-                    },
-                    undefined,
-                    (err) => {
-                        console.warn('NPC model failed', kind, err);
-                        finishNpcModels();
-                    }
-                );
-            }
+            for (const kind of NPC_EAGER_KINDS) loadNpcKind(kind);
 
             function holdTool(url, options) {
                 const root = new THREE.Group();
@@ -6526,34 +6533,39 @@
             function noteBayou() {
                 if (bayouReady() && loadedChunks.size) dressChunks();
             }
-            loader.load('/models/water-open-duckweed-bayou.glb', (gltf) => {
-                duckweedTemplate = prepBayou(gltf, true);
-                noteBayou();
-            }, undefined, (err) => console.warn('Duckweed water failed', err));
-            loader.load('/models/shore-straight-bayou-tile.glb', (gltf) => {
-                bankStraight = prepBayou(gltf, false);
-                const rim = [];
-                const v = new THREE.Vector3();
-                bankStraight.updateMatrixWorld(true);
-                bankStraight.traverse(obj => {
-                    if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes.position) return;
-                    const pos = obj.geometry.attributes.position;
-                    for (let i = 0; i < pos.count; i += 2) {
-                        v.fromBufferAttribute(pos, i);
-                        obj.localToWorld(v);
-                        if (v.z < -1) rim.push(v.y);
+            const deferBayou = typeof requestIdleCallback === 'function'
+                ? (fn) => requestIdleCallback(fn, { timeout: 3500 })
+                : (fn) => setTimeout(fn, 700);
+            deferBayou(() => {
+                loader.load('/models/water-open-duckweed-bayou.glb', (gltf) => {
+                    duckweedTemplate = prepBayou(gltf, true);
+                    noteBayou();
+                }, undefined, (err) => console.warn('Duckweed water failed', err));
+                loader.load('/models/shore-straight-bayou-tile.glb', (gltf) => {
+                    bankStraight = prepBayou(gltf, false);
+                    const rim = [];
+                    const v = new THREE.Vector3();
+                    bankStraight.updateMatrixWorld(true);
+                    bankStraight.traverse(obj => {
+                        if (!obj.isMesh || !obj.geometry || !obj.geometry.attributes.position) return;
+                        const pos = obj.geometry.attributes.position;
+                        for (let i = 0; i < pos.count; i += 2) {
+                            v.fromBufferAttribute(pos, i);
+                            obj.localToWorld(v);
+                            if (v.z < -1) rim.push(v.y);
+                        }
+                    });
+                    if (rim.length) {
+                        rim.sort((a, b) => a - b);
+                        bankDrop = rim[Math.floor(rim.length * 0.7)];
                     }
-                });
-                if (rim.length) {
-                    rim.sort((a, b) => a - b);
-                    bankDrop = rim[Math.floor(rim.length * 0.7)];
-                }
-                noteBayou();
-            }, undefined, (err) => console.warn('Bayou bank failed', err));
-            loader.load('/models/shore-corner-in-bayou-tile.glb', (gltf) => {
-                bankCorner = prepBayou(gltf, false);
-                noteBayou();
-            }, undefined, (err) => console.warn('Bayou bank corner failed', err));
+                    noteBayou();
+                }, undefined, (err) => console.warn('Bayou bank failed', err));
+                loader.load('/models/shore-corner-in-bayou-tile.glb', (gltf) => {
+                    bankCorner = prepBayou(gltf, false);
+                    noteBayou();
+                }, undefined, (err) => console.warn('Bayou bank corner failed', err));
+            });
             function placeBayou(group, template, lx, lz, y, yaw) {
                 const tile = template.clone(true);
                 tile.position.set(lx, y, lz);
@@ -9394,6 +9406,10 @@
                 if (!entry) {
                     if (!npcModelsReady) return;
                     const modelKind = state.kind === 'dummy' ? 'dummy' : (state.kind === 'ogre' && state.style === 'caster' ? 'ogre-caster' : (state.kind || 'boar'));
+                    if (modelKind !== 'dummy' && !npcModels.has(modelKind) && !npcModels.has(modelKind === 'ogre-caster' ? 'ogre' : modelKind)) {
+                        ensureNpcKinds([modelKind]);
+                        return;
+                    }
                     const body = state.kind === 'dummy' ? makeTrainingDummy(!!state.wounded) : cloneNpcModel(modelKind);
                     if (!body) return;
                     const group = new THREE.Group();
@@ -9448,6 +9464,12 @@
             }
 
             function applyNpcNear(list) {
+                const kinds = new Set();
+                for (const state of list || []) {
+                    if (!state || state.hp <= 0) continue;
+                    kinds.add(state.kind === 'ogre' && state.style === 'caster' ? 'ogre-caster' : state.kind);
+                }
+                ensureNpcKinds([...kinds]);
                 for (const state of list || []) {
                     if (!state || state.hp <= 0) {
                         if (state && state.id) forgetNpc(state.id);
@@ -9460,6 +9482,12 @@
             function syncNpcs(list) {
                 pendingNpcs = list;
                 if (!npcModelsReady) return;
+                const kinds = new Set();
+                for (const state of list || []) {
+                    if (!state || state.hp <= 0) continue;
+                    kinds.add(state.kind === 'ogre' && state.style === 'caster' ? 'ogre-caster' : state.kind);
+                }
+                ensureNpcKinds([...kinds]);
                 const seen = new Set();
                 for (const state of list) {
                     if (!state || state.hp <= 0) continue;
@@ -9571,6 +9599,7 @@
                 }
                 renderPetBar();
                 if (!npcModelsReady) return;
+                ensureNpcKinds(pendingCompanions.map(row => row && (row.model || (row.kind === 'pet' ? 'wolf' : 'cultist'))).filter(Boolean));
                 const seen = new Set();
                 for (const row of pendingCompanions) {
                     if (!row || !row.id || !row.alive) continue;
