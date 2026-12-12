@@ -20,8 +20,8 @@ export const NPC_FILES = {
 
 export const NPC_MODEL_KINDS = Object.keys(NPC_FILES);
 
-/** Camp folk + starter boars; everything else loads on demand. */
-export const NPC_EAGER_KINDS = ['boar', 'shop', 'inn', 'bank', 'trainer', 'broker', 'quest'];
+/** Camp folk + starter boars and bandits; everything else loads on demand. */
+export const NPC_EAGER_KINDS = ['boar', 'bandit', 'shop', 'inn', 'bank', 'trainer', 'broker', 'quest'];
 
 export const CREATURE_HEIGHT = {
     boar: 0.9,

@@ -8,9 +8,12 @@ import {
     gearAmount,
     gearFocus,
     gearReq,
+    innMealCost,
     maxHpFor,
     npcMaxHp,
+    pvpBlockedReason,
     sanitizeName,
+    talentResetCost,
     xpForKill,
     xpToNext,
     DEFAULT_WORLD_RULES,
@@ -68,4 +71,22 @@ test('gear helpers and prices', () => {
     assert.equal(npcMaxHp(3, { hpBase: 6, hpPerLevel: 4 }), 18);
     assert.equal(sanitizeName('  Bob!!!  '), 'Bob');
     assert.equal(sellPrice({ kind: 'cloth', armor: 1, stats: { intellect: 2 } }), itemRarity({ kind: 'cloth' }) * 4);
+});
+
+test('coin sinks scale with level', () => {
+    assert.equal(talentResetCost(1), 52);
+    assert.equal(talentResetCost(10), 160);
+    assert.equal(innMealCost(1), 10);
+    assert.equal(innMealCost(20), 48);
+});
+
+test('opt-in PvP blocks until both flag and leave camp', () => {
+    assert.equal(pvpBlockedReason({ pvp: false }, { pvp: true }), 'Enable PvP in Settings first');
+    assert.equal(pvpBlockedReason({ pvp: true }, { pvp: false }), 'They have not enabled PvP');
+    assert.equal(pvpBlockedReason({ pvp: true, safe: true }, { pvp: true }), 'This camp is safe');
+    assert.equal(
+        pvpBlockedReason({ pvp: true, partyId: 'p1' }, { pvp: true, partyId: 'p1' }),
+        'Cannot attack a party member'
+    );
+    assert.equal(pvpBlockedReason({ pvp: true }, { pvp: true }), null);
 });

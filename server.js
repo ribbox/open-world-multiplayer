@@ -26,7 +26,10 @@ import {
     mobBias,
     mobStatBlock,
     classBaseStats,
-    gearFocus
+    gearFocus,
+    talentResetCost,
+    innMealCost,
+    pvpBlockedReason
 } from './lib/game-rules.js';
 import { LOOT_TABLES, rollRow, cloneLootTables } from './lib/loot-tables.js';
 import { applyKillProgress, normalizeQuestState } from './lib/quest-progress.js';
@@ -858,6 +861,117 @@ function bindQuestGivers() {
     }
 }
 
+function guidedFirstHourQuests(zoneId, giver) {
+    return {
+        'qh-first-blades': {
+            id: 'qh-first-blades',
+            name: 'First Blades',
+            text: 'Camps are safe. Step outside the shrine and kill 3 wild boars to learn combat.',
+            custom: true,
+            type: 'kill',
+            mob: 'boar',
+            kind: 'boar',
+            count: 3,
+            coins: 12,
+            xp: 35,
+            minLevel: 1,
+            giver,
+            zoneId,
+            requires: '',
+            item: '',
+            named: '',
+            rewardKind: '',
+            rewardName: '',
+            rewardQty: 1,
+            designed: true
+        },
+        'qh-boar-hide': {
+            id: 'qh-boar-hide',
+            name: 'Hide for the Road',
+            text: 'Loot 2 Boar Hide from gold chests left by boars, then return to turn in.',
+            custom: true,
+            type: 'gather',
+            mob: 'boar',
+            kind: 'boar',
+            count: 2,
+            coins: 15,
+            xp: 45,
+            minLevel: 1,
+            giver,
+            zoneId,
+            requires: 'First Blades',
+            item: 'Boar Hide',
+            named: '',
+            rewardKind: '',
+            rewardName: '',
+            rewardQty: 1,
+            designed: true
+        },
+        'qh-camp-raider': {
+            id: 'qh-camp-raider',
+            name: 'The Camp Raider',
+            text: 'A larger boar stalks the glade. Defeat the Camp Raider, then return.',
+            custom: true,
+            type: 'named',
+            mob: 'boar',
+            kind: 'boar',
+            count: 1,
+            coins: 25,
+            xp: 70,
+            minLevel: 1,
+            giver,
+            zoneId,
+            requires: 'Hide for the Road',
+            item: '',
+            named: 'Camp Raider',
+            elite: true,
+            rewardKind: 'bag',
+            rewardName: 'Linen Sack',
+            rewardQty: 1,
+            designed: true
+        },
+        'qh-south-host': {
+            id: 'qh-south-host',
+            name: 'Meet the Host',
+            text: 'Travel south to the second shrine camp and speak with Host. The Bandit Hollow portal is near that road.',
+            custom: true,
+            type: 'travel',
+            mob: 'boar',
+            kind: 'boar',
+            count: 1,
+            coins: 30,
+            xp: 80,
+            minLevel: 1,
+            giver,
+            zoneId,
+            requires: 'The Camp Raider',
+            item: '',
+            named: '',
+            travelZone: zoneId,
+            travelRole: 'inn',
+            travelCamp: 1,
+            rewardKind: '',
+            rewardName: '',
+            rewardQty: 1,
+            designed: true
+        }
+    };
+}
+
+function ensureGuidedFirstHour() {
+    if (QUESTS['qh-first-blades'] || QUESTS['qs7mta7']) return;
+    const zones = listDesignedZones();
+    if (!zones.length) return;
+    const zone = zones.find(entry => /start/i.test(entry.name || '')) || zones[0];
+    const camps = Array.isArray(zone.camps) ? zone.camps : [];
+    const camp = camps[0] || {};
+    const giver = String(camp.inn || camp.quest || 'kevin').trim() || 'kevin';
+    const pack = guidedFirstHourQuests(zone.id, giver);
+    for (const quest of Object.values(pack)) {
+        QUESTS[quest.id] = { ...quest, guardHp: 0, guardMax: 0 };
+    }
+}
+
 function installQuests(list) {
     for (const key of Object.keys(QUESTS)) delete QUESTS[key];
     if (!customMap()) {
@@ -908,6 +1022,7 @@ function installQuests(list) {
     for (const quest of list || []) {
         QUESTS[quest.id] = { ...quest, designed: true, guardHp: 0, guardMax: 0 };
     }
+    ensureGuidedFirstHour();
     bindQuestGivers();
 }
 
@@ -1589,7 +1704,8 @@ function publicPlayer(id, p) {
         corpse: p.corpse || null,
         gear: publicGear(p),
         blades: heldBlades(p),
-        stealth: !!(p.stealthUntil && p.stealthUntil > Date.now())
+        stealth: !!(p.stealthUntil && p.stealthUntil > Date.now()),
+        pvp: !!p.pvp
     };
 }
 
@@ -2916,7 +3032,11 @@ const CRAFT_SETS = {
 
 const SHOP_GOODS = [
     { id: 'health', name: 'Health potions', kind: 'health', itemName: 'Health potion', amount: 18, qty: 5, cost: 20 },
-    { id: 'mana', name: 'Mana potions', kind: 'mana', itemName: 'Mana potion', amount: 14, qty: 5, cost: 20 }
+    { id: 'mana', name: 'Mana potions', kind: 'mana', itemName: 'Mana potion', amount: 14, qty: 5, cost: 20 },
+    { id: 'greater-health', name: 'Greater health potions', kind: 'health', itemName: 'Greater health potion', amount: 40, qty: 3, cost: 55 },
+    { id: 'greater-mana', name: 'Greater mana potions', kind: 'mana', itemName: 'Greater mana potion', amount: 32, qty: 3, cost: 55 },
+    { id: 'rations', name: 'Field rations', kind: 'health', itemName: 'Field rations', amount: 10, qty: 8, cost: 28 },
+    { id: 'linen-sack', name: 'Linen sack', kind: 'bag', bag: 'linen-sack', itemName: 'Linen Sack', qty: 1, cost: 45 }
 ];
 
 const MAX_CRAFT_SKILLS = 2;
@@ -3102,7 +3222,18 @@ function publicCraft() {
             reqLevel: made.reqLevel
         };
     }
-    return { sets: CRAFT_SETS, recipes };
+    return {
+        sets: CRAFT_SETS,
+        recipes,
+        shop: SHOP_GOODS.map(row => ({
+            id: row.id,
+            name: row.name,
+            kind: row.kind,
+            amount: row.amount || 0,
+            qty: row.qty || 1,
+            cost: row.cost
+        }))
+    };
 }
 
 function emptyEquipment() {
@@ -3178,6 +3309,7 @@ function loadCharacter(prof) {
     }
     prof.craftSkill = skills;
     prof.horse = !!prof.horse;
+    prof.pvp = !!prof.pvp;
     for (const [setId, skill] of Object.entries(skills)) {
         for (const tier of skill.tiers) {
             for (const id of Object.keys(RECIPES)) {
@@ -3317,6 +3449,9 @@ function publicCharacter(player) {
         spellRanks: player.spellRanks || {},
         recipes: player.recipes || [],
         horse: !!player.horse,
+        pvp: !!player.pvp,
+        talentResetCost: talentResetCost(player.level || 1),
+        innMealCost: innMealCost(player.level || 1),
         craft: publicCraft(),
         craftSkill: player.craftSkill || {},
         points: talentPoints(player),
@@ -3800,13 +3935,17 @@ function buySupply(player, id) {
     const good = SHOP_GOODS.find(row => row.id === id);
     if (!good) return 'Not for sale';
     if (!spendCoins(player, good.cost)) return 'Not enough coins';
-    const leftover = addToSlots(player, { kind: good.kind, name: good.itemName, qty: good.qty, amount: good.amount });
+    const item = good.kind === 'bag'
+        ? makeBag(good.bag || 'linen-sack')
+        : { kind: good.kind, name: good.itemName, qty: good.qty, amount: good.amount };
+    const leftover = addToSlots(player, item);
     const left = leftover ? leftover.qty : 0;
-    if (left >= good.qty) {
+    const want = good.qty || 1;
+    if (left >= want) {
         player.coins += good.cost;
         return 'Bag full';
     }
-    if (left > 0) player.coins += Math.round(good.cost * left / good.qty);
+    if (left > 0) player.coins += Math.round(good.cost * left / want);
     savePlayer(player);
     return null;
 }
@@ -4115,6 +4254,8 @@ function spendNode(player, id) {
 function resetTalents(player) {
     if (!player.class || !CLASS_KITS[player.class]) return 'Choose a class first';
     if (ranksSpent(player) <= 0) return 'Nothing to reset';
+    const cost = talentResetCost(player.level || 1);
+    if (!spendCoins(player, cost)) return 'Not enough coins (' + cost + ')';
     const kit = CLASS_KITS[player.class];
     player.trained = kit.trained.slice();
     player.talents = {};
@@ -4124,6 +4265,39 @@ function resetTalents(player) {
     refreshDerived(player);
     savePlayer(player);
     return null;
+}
+
+function buyInnMeal(player) {
+    if (player.ghost) return 'You are a ghost';
+    if (!nearRole(player, 'inn')) return 'See an innkeeper';
+    const cost = innMealCost(player.level || 1);
+    if (!spendCoins(player, cost)) return 'Not enough coins (' + cost + ')';
+    player.hp = player.maxHp;
+    player.mana = player.maxMana;
+    player.absorb = 0;
+    player.absorbUntil = 0;
+    savePlayer(player);
+    return null;
+}
+
+function hurtPlayer(victim, amount, attackerId, now) {
+    let damage = Math.max(0, Math.round(amount));
+    let absorbed = 0;
+    if ((victim.absorbUntil || 0) > now && victim.absorb > 0) {
+        absorbed = Math.min(victim.absorb, damage);
+        victim.absorb -= absorbed;
+        damage -= absorbed;
+    }
+    if (damage > 0) {
+        victim.hp = Math.max(0, victim.hp - damage);
+        knockRider(victim);
+    }
+    dropStealth(victim, 'You are seen');
+    enterCombat(victim, now);
+    send(victim.ws, { type: 'hurt', damage, absorbed, attackerId: attackerId || '', attacker: 0, ...statsOf(victim) });
+    broadcastSeen(victim, { type: 'update', ...publicPlayer(victim.persistentId, victim) });
+    if (victim.hp <= 0) becomeGhost(victim, now);
+    return { damage, absorbed };
 }
 
 function spendTalent(player, id) {
@@ -4755,6 +4929,7 @@ function savePlayer(player) {
     prof.xp = player.xp;
     prof.coins = player.coins || 0;
     prof.horse = !!player.horse;
+    prof.pvp = !!player.pvp;
     prof.materials = player.materials || blankMaterials();
     prof.dungeonId = player.dungeonId || '';
     prof.dungeonX = player.dungeonId ? player.x : 0;
@@ -6690,6 +6865,7 @@ wss.on('connection', (ws) => {
                 ghost: false,
                 mounted: false,
                 horse: !!prof.horse,
+                pvp: !!prof.pvp,
                 corpse: null,
                 spawn,
                 mapId: spawn.mapId || currentMapId(),
@@ -7108,11 +7284,105 @@ wss.on('connection', (ws) => {
                 send(ws, { type: 'attackResult', ok: true, ability: abilityId, cd: cdMax, cdMax, spent: cost, shield: player.absorb, ...statsOf(player) });
                 return;
             }
-            const ally = players.get(data.targetId);
-            if (ally) {
-                player.mana += cost;
-                noteMana(player);
-                send(ws, { type: 'attackResult', ok: false, reason: 'Cannot attack a player', ...statsOf(player) });
+            const foe = players.get(data.targetId);
+            if (foe) {
+                const blocked = pvpBlockedReason(
+                    {
+                        pvp: !!player.pvp,
+                        safe: inSettlement(player.x, player.z),
+                        partyId: player.partyId || '',
+                        ghost: !!player.ghost
+                    },
+                    {
+                        pvp: !!foe.pvp,
+                        safe: inSettlement(foe.x, foe.z),
+                        partyId: foe.partyId || '',
+                        ghost: !!foe.ghost
+                    }
+                );
+                if (blocked) {
+                    player.mana += cost;
+                    noteMana(player);
+                    send(ws, { type: 'attackResult', ok: false, reason: blocked, ...statsOf(player) });
+                    return;
+                }
+                if ((foe.mapId || '') !== (player.mapId || '') || (foe.instanceId || '') !== (player.instanceId || '')) {
+                    player.mana += cost;
+                    noteMana(player);
+                    send(ws, { type: 'attackResult', ok: false, reason: 'No target', ...statsOf(player) });
+                    return;
+                }
+                const dist = Math.hypot(foe.x - player.x, foe.z - player.z);
+                if (dist > spec.range) {
+                    player.mana += cost;
+                    noteMana(player);
+                    send(ws, { type: 'attackResult', ok: false, reason: 'Out of range', ...statsOf(player) });
+                    return;
+                }
+                dropStealth(player, 'You attack');
+                startCooldown(player, abilityId, cdMax, now);
+                enterCombat(player, now);
+                const bolts = abilityId === 'arcane-bolt' ? Math.min(3, rank) : 1;
+                const statBonus = (spec.weapon === 'sword' || spec.weapon === 'bow')
+                    ? ((player.stats && player.stats.strength) || 0)
+                    : ((player.stats && player.stats.intellect) || 0);
+                const powerTalent = player.class === 'rogue' ? ['lethal', 'murder'] : player.class === 'paladin' ? ['zeal', 'conviction'] : spec.weapon === 'sword' ? ['might', 'frenzy'] : spec.weapon === 'bow' ? ['precision', 'eagle-eye'] : spec.weapon === 'wand' ? ['affliction', 'ruin', 'siphon'] : ['arcane-power', 'focus'];
+                const twoHand = (player.class === 'warrior' || player.class === 'paladin') && spec.weapon === 'sword' && spec.damage && isTwoHandSword(player.equipment && player.equipment.weapon);
+                const per = (spellAmount(abilityId, player.level) + statBonus + (spec.damage || spec.leech ? ranksIn(player, powerTalent) : 0)) * rankPower(rank) * (twoHand ? 1.5 : 1);
+                let scale = 1;
+                let executed = false;
+                if (spec.execute && foe.maxHp > 0 && foe.hp / foe.maxHp <= 0.35) {
+                    scale = spec.execute;
+                    executed = true;
+                }
+                if ((player.shoutUntil || 0) > Date.now()) scale *= 1.25;
+                const dealtNow = Math.max(1, Math.round(per * scale * damageScale(player.level, foe.level || 1)));
+                const projectile = !!spec.bolt;
+                const travel = projectile ? Math.min(900, Math.max(220, Math.round(dist * 140))) : 0;
+                broadcast({
+                    type: 'cast',
+                    casterId: sessionId,
+                    ability: abilityId,
+                    bolts,
+                    travel,
+                    x: player.x,
+                    z: player.z,
+                    tx: foe.x,
+                    tz: foe.z
+                });
+                const land = () => {
+                    if (!players.has(foe.persistentId) || foe.ghost || foe.hp <= 0) {
+                        send(ws, { type: 'attackResult', ok: true, damage: 0, note: 'Miss', ability: abilityId, cd: cdMax, cdMax, spent: cost, ...statsOf(player) });
+                        return;
+                    }
+                    const hit = hurtPlayer(foe, dealtNow, player.persistentId, Date.now());
+                    let drained = 0;
+                    if (spec.leech && hit.damage > 0) {
+                        drained = Math.max(1, Math.round(hit.damage * spec.leech));
+                        const beforeHp = player.hp;
+                        player.hp = Math.min(player.maxHp, player.hp + drained);
+                        noteOutput(player, 'heal', player.hp - beforeHp);
+                    }
+                    if (spec.slow) foe.slowUntil = Math.max(foe.slowUntil || 0, Date.now() + spec.slow);
+                    tellParty(player, (player.name || 'Ally') + (foe.ghost ? ' downs ' : ' hits ') + (foe.name || 'a player') + ' for ' + hit.damage);
+                    send(ws, {
+                        type: 'attackResult',
+                        ok: true,
+                        damage: hit.damage,
+                        drained,
+                        bolts,
+                        note: executed ? 'Execute' : spec.leech ? 'Drained' : spec.slow ? 'Slowed' : 'Hit',
+                        targetId: foe.persistentId,
+                        killed: !!foe.ghost,
+                        ability: abilityId,
+                        cd: cdMax,
+                        cdMax,
+                        spent: cost,
+                        ...statsOf(player)
+                    });
+                };
+                if (!projectile) land();
+                else setTimeout(land, travel);
                 return;
             }
             const npc = npcs.get(data.targetId);
@@ -7984,8 +8254,57 @@ wss.on('connection', (ws) => {
                 send(ws, { type: 'character', ok: false, reason: 'See a trainer', character: publicCharacter(player), inventory: inventoryOf(player), ...statsOf(player) });
                 return;
             }
+            const cost = talentResetCost(player.level || 1);
             const error = resetTalents(player);
-            send(ws, { type: 'character', ok: !error, reason: error, note: error ? '' : 'Talents reset. The points are yours again.', character: publicCharacter(player), inventory: inventoryOf(player), ...statsOf(player) });
+            send(ws, {
+                type: 'character',
+                ok: !error,
+                reason: error,
+                note: error ? '' : ('Talents reset for ' + cost + ' coins. The points are yours again.'),
+                character: publicCharacter(player),
+                inventory: inventoryOf(player),
+                ...statsOf(player)
+            });
+            return;
+        }
+
+        if (data.type === 'innMeal') {
+            placePlayer(player, data);
+            const error = buyInnMeal(player);
+            send(ws, {
+                type: 'character',
+                ok: !error,
+                reason: error || '',
+                note: error ? '' : 'A hot meal restores you.',
+                character: publicCharacter(player),
+                inventory: inventoryOf(player),
+                ...statsOf(player)
+            });
+            return;
+        }
+
+        if (data.type === 'pvp') {
+            const want = !!data.enabled;
+            if (inSettlement(player.x, player.z) && want) {
+                send(ws, { type: 'pvp', ok: false, reason: 'Leave camp before enabling PvP', pvp: !!player.pvp, character: publicCharacter(player) });
+                return;
+            }
+            if ((player.combatUntil || 0) > Date.now() && !want) {
+                send(ws, { type: 'pvp', ok: false, reason: 'Leave combat before turning PvP off', pvp: !!player.pvp, character: publicCharacter(player) });
+                return;
+            }
+            player.pvp = want;
+            savePlayer(player);
+            broadcastSeen(player, { type: 'update', ...publicPlayer(sessionId, player) });
+            send(ws, {
+                type: 'pvp',
+                ok: true,
+                pvp: !!player.pvp,
+                note: player.pvp
+                    ? 'PvP on. Other flagged players can fight you outside camps.'
+                    : 'PvP off. Players cannot attack you.',
+                character: publicCharacter(player)
+            });
             return;
         }
 
