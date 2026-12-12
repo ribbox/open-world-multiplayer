@@ -1,7 +1,10 @@
 node_modules
+!peer-review/node_modules/
+!peer-review/node_modules/**
 npm-debug.log
 .DS_Store
 .grok
 searched_images
 *.log
 data/
+peer-review/data/
