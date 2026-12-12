@@ -2362,6 +2362,7 @@
             storeRoster();
             let playerName = localStorage.getItem('ow-name') || 'Player';
             let gameSocket = null;
+            let canSupervise = false;
             let joinedServer = false;
             let connectTries = 0;
             const nameInput = document.getElementById('playerName');
@@ -5865,6 +5866,12 @@
                 const spot = worldFromMapEvent(e);
                 if (!gameSocket || gameSocket.readyState !== WebSocket.OPEN) {
                     showMessage('Not connected');
+                    return;
+                }
+                if (!canSupervise) {
+                    waypoint = { x: spot.x, z: spot.z };
+                    drawWorldMap();
+                    showMessage('Marker set — map teleport needs Supervisor mode');
                     return;
                 }
                 gameSocket.send(JSON.stringify({ type: 'teleport', x: spot.x, z: spot.z }));
@@ -13729,6 +13736,7 @@
                     const data = JSON.parse(ev.data);
                     if (data.type === 'welcome') {
                         myId = data.id;
+                        canSupervise = !!data.supervise;
                         if (data.id && data.id !== persistentId) {
                             persistentId = data.id;
                             localStorage.setItem('ow-id', persistentId);
@@ -14325,6 +14333,17 @@
                         }
                     } else if (data.type === 'note') {
                         showMessage(data.text || '');
+                    } else if (data.type === 'supervise') {
+                        if (data.action === 'mode') {
+                            canSupervise = !!data.supervise;
+                            showMessage(canSupervise ? 'Supervisor mode on — map click teleports' : 'Supervisor mode off');
+                        } else if (data.action === 'moved') {
+                            if (activeCave) leaveDungeonView();
+                            applyMapWorld(data, data.place && Number.isFinite(data.place.x) ? { x: data.place.x, z: data.place.z } : null);
+                            canSupervise = data.supervise != null ? !!data.supervise : canSupervise;
+                            showMessage('Supervisor moved you');
+                            sfx('portal');
+                        }
                     } else if (data.type === 'dungeon') {
                         if (!data.ok) {
                             showMessage(data.reason || 'The portal does not answer');
@@ -14360,7 +14379,8 @@
                             z: characterGroup.position.z,
                             rotY: characterGroup.rotation.y,
                             tool: currentTool,
-                            mounted
+                            mounted,
+                            sprint: !!(keys && keys.shift)
                         }));
                     }
                 }, 100);

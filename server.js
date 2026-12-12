@@ -30,6 +30,7 @@ import {
 } from './lib/game-rules.js';
 import { LOOT_TABLES, rollRow, cloneLootTables } from './lib/loot-tables.js';
 import { applyKillProgress, normalizeQuestState } from './lib/quest-progress.js';
+import { clampMove, takeActionSlot, zoneAnchor } from './lib/authority.js';
 import { loadSave, createSaveScheduler } from './server/persistence.js';
 import {
     accountKey,
@@ -67,6 +68,8 @@ app.use((req, res, next) => {
     next();
 });
 app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three')));
+app.get('/setup', (_req, res) => res.sendFile(path.join(__dirname, 'setup.html')));
+app.get('/supervise', (_req, res) => res.sendFile(path.join(__dirname, 'supervise.html')));
 app.use(express.static(__dirname));
 app.use(express.json({ limit: '1mb' }));
 const perfPath = path.join(dataDir, 'perf.log');
@@ -6681,6 +6684,9 @@ wss.on('connection', (ws) => {
                 combatUntil: 0,
                 lastGather: 0,
                 lastAttack: 0,
+                lastMoveAt: Date.now(),
+                actionBucket: { n: 0, start: Date.now() },
+                supervise: false,
                 ghost: false,
                 mounted: false,
                 horse: !!prof.horse,
@@ -6730,6 +6736,7 @@ wss.on('connection', (ws) => {
                 dungeons: scene.world.dungeons,
                 dungeon: player.dungeonId ? { id: player.dungeonId, x: player.x, y: 0.2, z: player.z } : null,
                 place: inside ? null : { x: player.x, z: player.z },
+                supervise: !!player.supervise,
                 trade: tradePayload(player).trade,
                 players: Array.from(players.entries())
                     .filter(([pid, p]) => pid !== persistentId && inInterest(player, p))
@@ -6745,6 +6752,12 @@ wss.on('connection', (ws) => {
 
         const player = sessionId ? players.get(sessionId) : null;
         if (!player || player.ws !== ws) return;
+        const actionHit = takeActionSlot(player.actionBucket || { n: 0, start: Date.now() });
+        player.actionBucket = actionHit.bucket;
+        if (!actionHit.ok && data.type !== 'update') {
+            send(ws, { type: 'note', text: 'Slow down' });
+            return;
+        }
         const popMap = pushMap(player.mapId);
         try {
 
@@ -6756,9 +6769,19 @@ wss.on('connection', (ws) => {
         if (data.type === 'update') {
             const prevX = player.x;
             const prevZ = player.z;
-            if (typeof data.x === 'number') player.x = data.x;
+            const nowMove = Date.now();
+            const dtMs = Math.max(0, nowMove - (player.lastMoveAt || nowMove));
+            player.lastMoveAt = nowMove;
+            acceptMount(player, data.mounted);
+            const wantX = typeof data.x === 'number' ? data.x : prevX;
+            const wantZ = typeof data.z === 'number' ? data.z : prevZ;
+            const moved = clampMove(prevX, prevZ, wantX, wantZ, dtMs, {
+                mounted: !!player.mounted,
+                sprint: !!data.sprint
+            });
+            player.x = moved.x;
+            player.z = moved.z;
             if (typeof data.y === 'number') player.y = data.y;
-            if (typeof data.z === 'number') player.z = data.z;
             if (player.dungeonId) {
                 const cave = dungeonById(player.dungeonId);
                 if (!cave) player.dungeonId = '';
@@ -6782,8 +6805,7 @@ wss.on('connection', (ws) => {
                     player.y = 0.2;
                     if (typeof data.rotY === 'number') player.rotY = data.rotY;
                     if (data.tool === 'axe' || data.tool === 'pickaxe' || data.tool === 'sword' || data.tool === 'staff') player.tool = data.tool;
-                    acceptMount(player, data.mounted);
-                    if (Math.hypot(player.x - data.x, player.z - data.z) > 0.45) {
+                    if (moved.corrected || Math.hypot(player.x - wantX, player.z - wantZ) > 0.45) {
                         send(ws, { type: 'teleport', x: player.x, y: 0.2, z: player.z, add: [], quiet: true });
                     }
                     broadcastSeen(player, { type: 'update', ...publicPlayer(sessionId, player) });
@@ -6804,7 +6826,9 @@ wss.on('connection', (ws) => {
             }
             if (typeof data.rotY === 'number') player.rotY = data.rotY;
             if (data.tool === 'axe' || data.tool === 'pickaxe' || data.tool === 'sword' || data.tool === 'staff') player.tool = data.tool;
-            acceptMount(player, data.mounted);
+            if (moved.corrected || Math.hypot(player.x - wantX, player.z - wantZ) > 0.6) {
+                send(ws, { type: 'teleport', x: player.x, y: terrainHeight(player.x, player.z), z: player.z, add: [], quiet: true });
+            }
             const revealed = revealFog(player);
             broadcastSeen(player, { type: 'update', ...publicPlayer(sessionId, player) });
             if (revealed.length) send(ws, { type: 'fog', add: revealed });
@@ -6819,10 +6843,16 @@ wss.on('connection', (ws) => {
                 send(ws, { type: 'note', text: 'The only way out is the portal' });
                 return;
             }
+            if (!player.supervise) {
+                send(ws, { type: 'teleport', x: player.x, y: terrainHeight(player.x, player.z), z: player.z, add: [], quiet: true });
+                send(ws, { type: 'note', text: 'Map teleport needs Supervisor mode' });
+                return;
+            }
             const edge = clampWorld(Number(data.x), Number(data.z), 2.2);
             player.x = edge.x;
             player.z = edge.z;
             player.y = terrainHeight(player.x, player.z);
+            player.lastMoveAt = Date.now();
             const revealed = revealFog(player);
             broadcastSeen(player, { type: 'update', ...publicPlayer(sessionId, player) });
             send(ws, { type: 'teleport', x: player.x, y: player.y, z: player.z, add: revealed });
@@ -6970,8 +7000,7 @@ wss.on('connection', (ws) => {
                 send(ws, { type: 'attackResult', ok: false, reason: 'Not ready', ability: abilityId, cd: left, cdMax });
                 return;
             }
-            if (typeof data.x === 'number') player.x = data.x;
-            if (typeof data.z === 'number') player.z = data.z;
+            // Keep facing from the client, but never trust attack packets for position.
             if (typeof data.rotY === 'number') player.rotY = data.rotY;
             if (!spec.stealth) player.tool = spec.weapon;
             if (player.class) {
@@ -7296,8 +7325,6 @@ wss.on('connection', (ws) => {
                 send(ws, { type: 'lootResult', ok: false, reason: 'Chest is gone' });
                 return;
             }
-            if (typeof data.x === 'number') player.x = data.x;
-            if (typeof data.z === 'number') player.z = data.z;
             if (Math.hypot(player.x - chest.x, player.z - chest.z) > 6) {
                 send(ws, { type: 'lootResult', ok: false, reason: 'Too far' });
                 return;
@@ -10067,10 +10094,195 @@ app.post('/api/setup/password', requireAdmin, (req, res) => {
     res.json({ ok: true });
 });
 
+function superviseSnapshot() {
+    const online = [];
+    for (const [id, player] of players.entries()) {
+        online.push({
+            id,
+            name: player.name,
+            class: player.class || '',
+            level: player.level || 1,
+            mapId: player.mapId || '',
+            x: player.x,
+            z: player.z,
+            dungeonId: player.dungeonId || '',
+            ghost: !!player.ghost,
+            supervise: !!player.supervise,
+            zone: knownPlace(player) || ''
+        });
+    }
+    const maps = [];
+    const briefs = mapBriefs();
+    const walk = briefs.length ? briefs : [{ id: currentMapId(), name: 'World' }];
+    for (const brief of walk) {
+        withMap(brief.id, () => {
+            const zones = listDesignedZones().map(zone => {
+                const anchor = zoneAnchor(zone) || { x: 0, z: 0, label: zone.name || zone.id };
+                const camps = (zone.camps || []).map((camp, index) => ({
+                    index,
+                    name: camp.name || ('Camp ' + (index + 1)),
+                    kind: camp.kind || '',
+                    x: camp.x,
+                    z: camp.z
+                }));
+                return {
+                    id: zone.id,
+                    name: zone.name || zone.id,
+                    x: anchor.x,
+                    z: anchor.z,
+                    camps
+                };
+            });
+            const dungeons = listDungeons().map(dungeon => ({
+                id: dungeon.id,
+                name: dungeon.name || dungeon.id,
+                x: dungeon.portal && dungeon.portal.x,
+                z: dungeon.portal && dungeon.portal.z
+            }));
+            maps.push({
+                id: brief.id || '',
+                name: brief.name || 'World',
+                minLevel: brief.minLevel || 1,
+                zones,
+                dungeons
+            });
+        });
+    }
+    return { online, maps, now: Date.now() };
+}
+
+function findOnlinePlayer(id) {
+    const key = String(id || '');
+    if (!key) return null;
+    return players.get(key) || null;
+}
+
+function superviseMovePlayer(player, x, z, mapId) {
+    const wantMap = mapId == null || mapId === '' ? (player.mapId || currentMapId()) : String(mapId);
+    if (player.dungeonId) {
+        player.dungeonId = '';
+        player.instanceId = '';
+    }
+    if ((player.mapId || '') !== wantMap) {
+        broadcastSeen(player, { type: 'leave', id: player.persistentId });
+        player.mapId = wantMap;
+    }
+    return withMap(wantMap, () => {
+        const edge = clampWorld(Number(x), Number(z), 2.2);
+        player.x = edge.x;
+        player.z = edge.z;
+        player.y = terrainHeight(player.x, player.z);
+        player.lastMoveAt = Date.now();
+        player.ghost = false;
+        player.corpse = null;
+        const revealed = revealFog(player);
+        notePlace(player);
+        scheduleSave();
+        const scene = sceneFor(player);
+        if (player.ws) {
+            send(player.ws, {
+                type: 'supervise',
+                action: 'moved',
+                mapId: scene.mapId,
+                maps: scene.maps,
+                world: scene.world,
+                civilians: scene.civilians,
+                camps: scene.camps,
+                npcs: scene.npcs,
+                chests: scene.chests,
+                fog: scene.fog,
+                resources: scene.resources,
+                dungeons: scene.world.dungeons,
+                dungeon: null,
+                place: { x: player.x, z: player.z },
+                supervise: !!player.supervise
+            });
+            send(player.ws, { type: 'teleport', x: player.x, y: player.y, z: player.z, add: revealed });
+            send(player.ws, { type: 'ghost', on: false, ...publicPlayer(player.persistentId, player) });
+            seedNpcSeen(player, scene.npcs);
+        }
+        broadcastSeen(player, { type: 'join', ...publicPlayer(player.persistentId, player) });
+        return { x: player.x, z: player.z, mapId: player.mapId || '', y: player.y };
+    });
+}
+
+app.get('/api/supervise/state', requireAdmin, (req, res) => {
+    res.json(superviseSnapshot());
+});
+
+app.post('/api/supervise/goto', requireAdmin, (req, res) => {
+    const player = findOnlinePlayer(req.body && req.body.playerId);
+    if (!player) {
+        res.status(404).json({ error: 'That player is not online' });
+        return;
+    }
+    const x = Number(req.body && req.body.x);
+    const z = Number(req.body && req.body.z);
+    if (!Number.isFinite(x) || !Number.isFinite(z)) {
+        res.status(400).json({ error: 'Need x and z' });
+        return;
+    }
+    const moved = superviseMovePlayer(player, x, z, req.body && req.body.mapId);
+    res.json({ ok: true, player: { id: player.persistentId, name: player.name, ...moved, supervise: !!player.supervise } });
+});
+
+app.post('/api/supervise/mode', requireAdmin, (req, res) => {
+    const player = findOnlinePlayer(req.body && req.body.playerId);
+    if (!player) {
+        res.status(404).json({ error: 'That player is not online' });
+        return;
+    }
+    player.supervise = !!(req.body && req.body.on);
+    if (player.ws) send(player.ws, { type: 'supervise', action: 'mode', supervise: !!player.supervise });
+    res.json({ ok: true, id: player.persistentId, name: player.name, supervise: !!player.supervise });
+});
+
+app.post('/api/supervise/heal', requireAdmin, (req, res) => {
+    const player = findOnlinePlayer(req.body && req.body.playerId);
+    if (!player) {
+        res.status(404).json({ error: 'That player is not online' });
+        return;
+    }
+    player.ghost = false;
+    player.corpse = null;
+    refreshDerived(player);
+    player.hp = player.maxHp;
+    player.mana = player.maxMana;
+    if (player.ws) {
+        send(player.ws, { type: 'stats', ...statsOf(player) });
+        send(player.ws, { type: 'ghost', on: false, ...publicPlayer(player.persistentId, player) });
+        send(player.ws, { type: 'note', text: 'Supervisor restored you' });
+    }
+    broadcastSeen(player, { type: 'update', ...publicPlayer(player.persistentId, player) });
+    res.json({ ok: true, id: player.persistentId, ...statsOf(player) });
+});
+
+app.post('/api/supervise/level', requireAdmin, (req, res) => {
+    const player = findOnlinePlayer(req.body && req.body.playerId);
+    if (!player) {
+        res.status(404).json({ error: 'That player is not online' });
+        return;
+    }
+    const level = Math.max(1, Math.min(MAX_LEVEL, Math.round(Number(req.body && req.body.level) || 1)));
+    player.level = level;
+    player.xp = 0;
+    refreshDerived(player);
+    player.hp = player.maxHp;
+    player.mana = player.maxMana;
+    savePlayer(player);
+    if (player.ws) {
+        send(player.ws, { type: 'stats', leveled: true, ...statsOf(player) });
+        send(player.ws, { type: 'character', ...publicCharacter(player) });
+        send(player.ws, { type: 'note', text: 'Supervisor set level ' + level });
+    }
+    res.json({ ok: true, id: player.persistentId, ...statsOf(player) });
+});
+
 loadWorldFile();
 ensureBagRecipes();
 
 server.listen(PORT, () => {
     console.log(`Open World server running on http://0.0.0.0:${PORT}`);
     console.log('World setup page: /setup');
+    console.log('Supervisor page: /supervise');
 });
