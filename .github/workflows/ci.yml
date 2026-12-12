@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Smoke import server modules
+        run: node --check server.js && node -e "import('./lib/game-rules.js'); import('./lib/loot-tables.js'); import('./lib/quest-progress.js'); import('./server/auth.js'); import('./server/persistence.js');"

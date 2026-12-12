@@ -8,6 +8,39 @@ import crypto from 'crypto';
 import { chunkResources, zoneAt, zoneNpc, zoneCamp, zoneCampPlan, campSpot, campOffset, zoneInWorld, clampWorld, sellPrice, fogCellsAround, terrainHeight, designedZoneAt, listDesignedZones, listRoads, applyWorldConfig, installMaps, activateMap, currentMapId, mapBriefs, worldShape, boundaryInset, blocksClimb, swimTooFar, customMap, waterAt, ZONE_SIZE, WORLD_RADIUS, CITY_RADIUS, listDungeons, dungeonById, dungeonWorld, dungeonClamp, dungeonBlocked, dungeonTravel, zoneNameOnMap, sanitizeMobThemes, pushMap, withMap, cleanEdge } from './worldgen.js';
 import { defaultIconName, iconKeyFromChoice } from './icons.js';
 import { buildWorkbook, readWorkbook, spreadsheetUrl, clipboardSheets } from './sheets.js';
+import {
+    MAX_LEVEL,
+    DEFAULT_WORLD_RULES,
+    sanitizeName,
+    xpToNext as xpToNextFor,
+    maxHpFor,
+    npcMaxHp as npcMaxHpFor,
+    damageScale,
+    xpForKill as xpForKillOf,
+    applyXp,
+    gearAmount,
+    gearReq,
+    gatherYield,
+    gatherDrop,
+    cleanStats,
+    mobBias,
+    mobStatBlock,
+    classBaseStats,
+    gearFocus
+} from './lib/game-rules.js';
+import { LOOT_TABLES, rollRow, cloneLootTables } from './lib/loot-tables.js';
+import { applyKillProgress, normalizeQuestState } from './lib/quest-progress.js';
+import { loadSave, createSaveScheduler } from './server/persistence.js';
+import {
+    accountKey,
+    hashPassword,
+    normalizeRecovery,
+    setRecovery,
+    sameSecret,
+    createResetGuard,
+    bearerToken,
+    findAccountByToken
+} from './server/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -18,7 +51,7 @@ const PORT = process.env.PORT || 3000;
 const GATHER_RANGE = 3.2;
 const GATHER_COOLDOWN_MS = 400;
 const COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f1c40f', '#9b59b6', '#e67e22', '#1abc9c', '#ec4899'];
-const worldRules = { hpBase: 6, hpPerLevel: 4, grayLevels: 5, xpPerMobLevel: 20, xpLevelScale: 250, spawnPerMin: 4, spawnCap: 8, dungeonResetMin: 5 };
+const worldRules = { ...DEFAULT_WORLD_RULES };
 let lootTables = null;
 
 const dataDir = path.join(__dirname, 'data');
@@ -33,6 +66,7 @@ app.use((req, res, next) => {
     }
     next();
 });
+app.use('/vendor/three', express.static(path.join(__dirname, 'node_modules/three')));
 app.use(express.static(__dirname));
 app.use(express.json({ limit: '1mb' }));
 const perfPath = path.join(dataDir, 'perf.log');
@@ -62,49 +96,16 @@ app.get('/api/perf', (req, res) => {
     });
 });
 
-function loadSave() {
-    try {
-        const parsed = JSON.parse(fs.readFileSync(savePath, 'utf8'));
-        return {
-            resources: parsed.resources && typeof parsed.resources === 'object' ? parsed.resources : {},
-            respawnAt: parsed.respawnAt && typeof parsed.respawnAt === 'object' ? parsed.respawnAt : {},
-            resourceMap: parsed.resourceMap && typeof parsed.resourceMap === 'object' ? parsed.resourceMap : {},
-            players: parsed.players && typeof parsed.players === 'object' ? parsed.players : {},
-            mail: parsed.mail && typeof parsed.mail === 'object' ? parsed.mail : {},
-            market: Array.isArray(parsed.market) ? parsed.market : [],
-            hands: Array.isArray(parsed.hands) ? parsed.hands : [],
-            accounts: parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {}
-        };
-    } catch {
-        return { resources: {}, respawnAt: {}, resourceMap: {}, players: {}, mail: {}, market: [], hands: [], accounts: {} };
-    }
-}
-
-const save = loadSave();
-let saveTimer = null;
-
+const save = loadSave(savePath);
+const saveScheduler = createSaveScheduler(savePath, () => save);
 function scheduleSave() {
-    if (saveTimer) return;
-    saveTimer = setTimeout(() => {
-        saveTimer = null;
-        try {
-            fs.mkdirSync(dataDir, { recursive: true });
-            fs.writeFileSync(savePath, JSON.stringify(save));
-        } catch (err) {
-            console.error('Save failed', err);
-        }
-    }, 200);
+    saveScheduler.schedule();
 }
 
 function colorFor(id) {
     let h = 0;
     for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
     return COLORS[h % COLORS.length];
-}
-
-function sanitizeName(name) {
-    const cleaned = String(name || '').replace(/[^\w \-'.]/g, '').trim().slice(0, 16);
-    return cleaned || 'Player';
 }
 
 function resourceById(id) {
@@ -137,21 +138,6 @@ function hitsFor(mapId, id) {
     return base ? base.hits : null;
 }
 
-function gatherYield(node) {
-    const id = String(node && node.id || '');
-    let h = 0;
-    for (let i = 0; i < id.length; i++) h = (h * 33 + id.charCodeAt(i)) >>> 0;
-    return 1 + (h % 5);
-}
-
-function gatherDrop(node) {
-    const qty = gatherYield(node);
-    if (node.type === 'tree') return { kind: 'wood', name: 'Wood', qty };
-    if (node.type === 'rock') return { kind: 'stone', name: 'Stone', qty };
-    if (node.type === 'herb') return { kind: 'herb', name: 'Herb', qty };
-    if (node.type === 'sulfur') return { kind: 'powder', name: 'Powder', qty };
-    return null;
-}
 
 const RESOURCE_RESPAWN_MS = { herb: 60000, tree: 180000, rock: 180000, sulfur: 180000 };
 const resourceRespawn = new Map();
@@ -776,17 +762,7 @@ function readSpawn(prof) {
 }
 
 function loadQuests(prof) {
-    const next = {};
-    const raw = prof.quests && typeof prof.quests === 'object' ? prof.quests : {};
-    for (const [id, row] of Object.entries(raw)) {
-        if (!QUESTS[id] || !row) continue;
-        next[id] = {
-            state: row.state === 'done' ? 'done' : 'active',
-            count: Math.max(0, Math.min(QUESTS[id].count, Number(row.count) || 0)),
-            failed: !!row.failed
-        };
-    }
-    prof.quests = next;
+    prof.quests = normalizeQuestState(prof.quests, QUESTS);
 }
 
 function nearCivilian(player, id) {
@@ -818,39 +794,17 @@ function placePlayer(player, data) {
 }
 
 function noteKill(player, npc) {
-    let changed = false;
+    const result = applyKillProgress(player.quests, QUESTS, npc);
+    player.quests = result.quests;
     let item = false;
-    const progress = [];
-    for (const [id, quest] of Object.entries(QUESTS)) {
-        const row = player.quests && player.quests[id];
-        if (!row || row.state !== 'active' || row.failed || row.count >= quest.count) continue;
-        if (quest.dungeonId && npc.dungeonId !== quest.dungeonId) continue;
-        const namedHit = quest.named && npc.name === quest.named;
-        const kindHit = quest.mob && npc.kind === quest.mob;
-        let progressed = false;
-        if (quest.type === 'kill' && kindHit) {
-            row.count += 1;
-            changed = true;
-            progressed = true;
-        } else if (quest.type === 'named' && (npc.questId === id || namedHit)) {
-            row.count = 1;
-            changed = true;
-            progressed = true;
-            if (quest.item) {
-                const leftover = addToSlots(player, { kind: 'quest', name: quest.item, qty: 1 });
-                if (leftover) player.questNote = 'Bag full';
-                else item = true;
-            }
-        } else if (quest.type === 'protect' && npc.questId === id) {
-            row.count += 1;
-            changed = true;
-            progressed = true;
-        }
-        if (progressed) progress.push((quest.name || 'Quest') + ' ' + row.count + '/' + (quest.count || 1));
+    for (const named of result.namedItems) {
+        const leftover = addToSlots(player, { kind: 'quest', name: named.item, qty: 1 });
+        if (leftover) player.questNote = 'Bag full';
+        else item = true;
     }
-    if (changed || item) player.questDirty = true;
-    if (changed) savePlayer(player);
-    return { changed, item, progress };
+    if (result.changed || item) player.questDirty = true;
+    if (result.changed) savePlayer(player);
+    return { changed: result.changed, item, progress: result.progress };
 }
 
 function questDoneByName(player, name) {
@@ -1512,44 +1466,14 @@ function coinRoom() {
 }
 
 function xpToNext(level) {
-    const scale = Math.max(0.5, (worldRules.xpLevelScale || 100) / 100);
-    return Math.max(1, Math.round(50 * level * scale));
-}
-
-const MAX_LEVEL = 60;
-
-function maxHpFor(level) {
-    return 20 + (level - 1) * 4;
+    return xpToNextFor(level, worldRules);
 }
 
 function npcMaxHp(level) {
-    return Math.max(1, worldRules.hpBase + level * worldRules.hpPerLevel);
+    return npcMaxHpFor(level, worldRules);
 }
 
 const STAT_KEYS = ['strength', 'stamina', 'intellect'];
-
-function cleanStats(raw) {
-    const stats = {};
-    for (const key of STAT_KEYS) {
-        const n = Math.max(0, Math.round(Number(raw && raw[key]) || 0));
-        if (n) stats[key] = n;
-    }
-    return stats;
-}
-
-function mobBias(kind, style) {
-    if (style === 'caster') return 'intellect';
-    return kind === 'wisp' || kind === 'cultist' ? 'intellect' : 'strength';
-}
-
-function mobStatBlock(level, kind, style) {
-    const lv = Math.max(1, Math.round(level) || 1);
-    const stamina = lv;
-    const primary = lv + 1;
-    if (kind === 'cultist') return { strength: Math.max(1, Math.round(primary * 0.75)), stamina, intellect: primary };
-    if (mobBias(kind, style) === 'intellect') return { strength: 0, stamina, intellect: primary };
-    return { strength: primary, stamina, intellect: 0 };
-}
 
 function eliteStrike(npc, target) {
     const hp = Math.max(1, target.maxHp || target.hp || 1);
@@ -1583,27 +1507,6 @@ function mobHitDamage(npc, victim, casting) {
     return Math.max(1, Math.round(raw * gapMod * (1 - resist * 0.55)));
 }
 
-function gearAmount(level) {
-    return Math.max(1, Math.round((level * level) / 33));
-}
-
-function gearReq(level) {
-    return Math.max(1, Math.round(level) || 1);
-}
-
-function classBaseStats(player) {
-    const steps = Math.max(0, (player.level || 1) - 1);
-    if (player.class === 'mage' || player.class === 'warlock') {
-        return { strength: 0, stamina: 1 + Math.floor(steps / 2), intellect: 1 + steps };
-    }
-    if (player.class === 'paladin') {
-        return { strength: 1 + steps, stamina: 1 + Math.floor(steps / 2), intellect: Math.floor(steps / 3) };
-    }
-    if (player.class === 'warrior' || player.class === 'hunter' || player.class === 'rogue') {
-        return { strength: 1 + steps, stamina: 1 + Math.floor(steps / 2), intellect: 0 };
-    }
-    return { strength: 1, stamina: 1, intellect: 0 };
-}
 
 function totalStats(player) {
     const total = classBaseStats(player);
@@ -2205,42 +2108,25 @@ function maxManaFor(player) {
     return 10 + ((player.level || 1) - 1) * 4 + ranksIn(player, ['meditation', 'reservoir', 'ward', 'torment']) * 2;
 }
 
-function damageScale(playerLevel, mobLevel) {
-    const gap = (mobLevel || 1) - (playerLevel || 1);
-    if (gap <= 0) return 1;
-    const mild = Math.pow(0.85, Math.min(gap, 3));
-    const steep = gap > 3 ? Math.pow(0.62, gap - 3) : 1;
-    return Math.max(0.05, mild * steep);
-}
-
 function xpForKill(player, npc) {
-    if (!npc || npc.level <= player.level - worldRules.grayLevels) return 0;
-    const base = worldRules.xpPerMobLevel * npc.level;
-    return npc.elite ? Math.round(base * 1.5) : base;
+    if (!npc) return 0;
+    return xpForKillOf(player.level, npc.level, npc.elite, worldRules);
 }
 
 function grantXp(player, amount) {
-    if ((player.level || 1) >= MAX_LEVEL) {
-        player.level = MAX_LEVEL;
-        player.xp = 0;
-        return false;
-    }
-    player.xp += amount;
-    let leveled = false;
-    while (player.level < MAX_LEVEL && player.xp >= xpToNext(player.level)) {
-        player.xp -= xpToNext(player.level);
-        player.level += 1;
+    const before = player.level || 1;
+    const next = applyXp(player.level, player.xp, amount, worldRules);
+    player.level = next.level;
+    player.xp = next.xp;
+    if (next.leveled) {
         refreshDerived(player);
         player.hp = player.maxHp;
         player.mana = player.maxMana;
-        leveled = true;
-    }
-    if (player.level >= MAX_LEVEL) {
-        player.level = MAX_LEVEL;
-        player.xp = 0;
+    } else if (before >= MAX_LEVEL) {
+        refreshDerived(player);
     }
     savePlayer(player);
-    return leveled;
+    return next.leveled;
 }
 
 function statsOf(player) {
@@ -4877,85 +4763,6 @@ function savePlayer(player) {
     scheduleSave();
 }
 
-const LOOT_TABLES = {
-    hide: [
-        { kind: 'leather', weight: 34 },
-        { kind: 'junk', weight: 26, names: ['Tusk', 'Torn hide', 'Bone chip'] },
-        { kind: 'coins', weight: 16 },
-        { kind: 'health', weight: 14 },
-        { kind: 'cloth', weight: 6 },
-        { kind: 'recipe', weight: 4, sets: ['leather'] }
-    ],
-    silk: [
-        { kind: 'silk', weight: 36 },
-        { kind: 'cloth', weight: 10 },
-        { kind: 'herb', weight: 14 },
-        { kind: 'junk', weight: 12, names: ['Webbing', 'Dried silk', 'Chitin'] },
-        { kind: 'mana', weight: 14 },
-        { kind: 'coins', weight: 10 },
-        { kind: 'recipe', weight: 8, sets: ['cloth'] },
-        { kind: 'health', weight: 6 }
-    ],
-    bandit: [
-        { kind: 'coins', weight: 34 },
-        { kind: 'junk', weight: 18, names: ['Bent dagger', 'Torn bandana', 'Rusty key'] },
-        { kind: 'leather', weight: 14 },
-        { kind: 'recipe', weight: 14, sets: ['weapon', 'leather'] },
-        { kind: 'health', weight: 10 },
-        { kind: 'ore', weight: 10 }
-    ],
-    ore: [
-        { kind: 'ore', weight: 32 },
-        { kind: 'stone', weight: 18 },
-        { kind: 'junk', weight: 14, names: ['Ogre tooth', 'Cracked club', 'Flint'] },
-        { kind: 'coins', weight: 12 },
-        { kind: 'health', weight: 12 },
-        { kind: 'recipe', weight: 12, sets: ['plate', 'weapon'] }
-    ],
-    wisp: [
-        { kind: 'gem', weight: 22 },
-        { kind: 'mana', weight: 22 },
-        { kind: 'cloth', weight: 14 },
-        { kind: 'recipe', weight: 18, sets: ['magic'] },
-        { kind: 'coins', weight: 12 },
-        { kind: 'junk', weight: 12, names: ['Wisp ash', 'Faded rune', 'Glass bead'] }
-    ],
-    plate: [
-        { kind: 'ore', weight: 22 },
-        { kind: 'armor', weight: 20 },
-        { kind: 'coins', weight: 18 },
-        { kind: 'recipe', weight: 16, sets: ['plate', 'weapon'] },
-        { kind: 'health', weight: 12 },
-        { kind: 'junk', weight: 12, names: ['Broken rivet', 'Dented plate', 'Banner scrap'] }
-    ],
-    magic: [
-        { kind: 'gem', weight: 20 },
-        { kind: 'mana', weight: 18 },
-        { kind: 'recipe', weight: 22, sets: ['magic'] },
-        { kind: 'cloth', weight: 14 },
-        { kind: 'coins', weight: 12 },
-        { kind: 'junk', weight: 14, names: ['Hexed bead', 'Burnt page', 'Black candle'] }
-    ],
-    boss: [
-        { kind: 'coins', weight: 26 },
-        { kind: 'bag', weight: 16, bags: ['linen-sack', 'traveler-pack'] },
-        { kind: 'bag', weight: 6, bags: ['deep-pack'] },
-        { kind: 'health', weight: 14 },
-        { kind: 'armor', weight: 16 },
-        { kind: 'gem', weight: 10 },
-        { kind: 'recipe', weight: 12, sets: ['weapon', 'plate', 'cloth', 'leather', 'magic'] }
-    ]
-};
-
-function rollRow(table) {
-    const total = table.reduce((sum, row) => sum + row.weight, 0);
-    let roll = Math.random() * total;
-    for (const row of table) {
-        roll -= row.weight;
-        if (roll <= 0) return row;
-    }
-    return table[table.length - 1];
-}
 
 function lootItem(row, level, tableId) {
     const kind = row.kind;
@@ -4992,11 +4799,6 @@ function lootItem(row, level, tableId) {
 }
 
 const GEAR_SLOTS = ['head', 'shoulders', 'chest', 'hands', 'waist', 'legs', 'feet', 'neck', 'cloak', 'weapon', 'offhand'];
-
-function gearFocus(tableId) {
-    if (tableId === 'silk' || tableId === 'wisp' || tableId === 'magic') return 'intellect';
-    return 'strength';
-}
 
 function makeGear(level, tableId) {
     const lv = Math.max(1, Math.round(level) || 1);
@@ -8496,7 +8298,7 @@ function defaultWorldConfig() {
         spawnCap: 8,
         dungeonResetMin: 5,
         adminPassword: '',
-        loot: JSON.parse(JSON.stringify(LOOT_TABLES)),
+        loot: cloneLootTables(),
         zones: [],
         roads: [],
         quests: []
@@ -8534,7 +8336,7 @@ function sanitizeLoot(input) {
         }
         if (clean.length) out[name.slice(0, 24)] = clean;
     }
-    if (!Object.keys(out).length) return JSON.parse(JSON.stringify(LOOT_TABLES));
+    if (!Object.keys(out).length) return cloneLootTables();
     return out;
 }
 
@@ -9800,66 +9602,10 @@ function saveWorldFile() {
     }
 }
 
-function accountKey(name) {
-    return String(name || '').trim().toLowerCase();
-}
-
-function hashPassword(password, salt) {
-    return crypto.scryptSync(String(password), salt, 32).toString('hex');
-}
-
-const RECOVERY_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const resetFails = new Map();
-
-function makeRecoveryCode() {
-    const bytes = crypto.randomBytes(12);
-    let raw = '';
-    for (let i = 0; i < 12; i++) raw += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length];
-    return raw.slice(0, 4) + '-' + raw.slice(4, 8) + '-' + raw.slice(8, 12);
-}
-
-function normalizeRecovery(value) {
-    const raw = String(value || '').toUpperCase().replace(/[^A-Z2-9]/g, '');
-    return /^[A-Z2-9]{12}$/.test(raw) ? raw : '';
-}
-
-function setRecovery(account) {
-    const code = makeRecoveryCode();
-    account.recoverySalt = crypto.randomBytes(16).toString('hex');
-    account.recoveryHash = hashPassword(normalizeRecovery(code), account.recoverySalt);
-    return code;
-}
-
-function resetBlocked(key) {
-    const row = resetFails.get(key);
-    if (!row) return false;
-    if (row.until > Date.now()) return true;
-    if (row.until) resetFails.delete(key);
-    return false;
-}
-
-function resetMiss(key) {
-    const row = resetFails.get(key) || { n: 0, until: 0 };
-    row.n += 1;
-    if (row.n >= 8) {
-        row.until = Date.now() + 15 * 60 * 1000;
-        row.n = 0;
-    }
-    resetFails.set(key, row);
-}
-
-function sameSecret(leftHex, rightHex) {
-    const left = Buffer.from(String(leftHex || ''), 'hex');
-    const right = Buffer.from(String(rightHex || ''), 'hex');
-    if (left.length === 0 || left.length !== right.length) return false;
-    return crypto.timingSafeEqual(left, right);
-}
+const { resetBlocked, resetMiss, resetClear } = createResetGuard();
 
 function accountFromToken(req) {
-    const header = req.get('authorization') || '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-    if (!/^[a-f0-9]{20,64}$/.test(token)) return null;
-    return Object.values(save.accounts).find(account => Array.isArray(account.tokens) && account.tokens.includes(token)) || null;
+    return findAccountByToken(save.accounts, bearerToken(req));
 }
 
 function characterOwnedBy(id) {
@@ -10020,7 +9766,7 @@ app.post('/api/account/reset', (req, res) => {
         res.status(401).json({ error: 'Wrong account or recovery code' });
         return;
     }
-    resetFails.delete(key);
+    resetClear(key);
     account.salt = crypto.randomBytes(16).toString('hex');
     account.hash = hashPassword(password, account.salt);
     account.tokens = [];

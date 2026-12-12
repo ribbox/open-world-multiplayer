@@ -116,4 +116,4 @@ State is where that graphic stands. **Done** is the model the game should keep. 
 | Name plate | Named character | | Drawn in code. |
 | Ghost tint | Dead player | | Drawn in code. |
 
-Not used, so do not wire these again: `models/boar.glb`, `models/wolf.glb`, `models/spider.glb`, `models/shop.glb`, `models/quest.glb`, `models/low-poly-person.glb`, `models/cat-person_untextured.glb`, `models/ogre_lowpoly.glb`.
+Removed from the repo (do not add them back): `boar.glb`, `wolf.glb`, `spider.glb`, `shop.glb`, `quest.glb`, `low-poly-person.glb`, `cat-person_untextured.glb`, `ogre_lowpoly.glb`, `npc.glb`. Live creatures use the `low_poly_*` / `wild_pigboar_meshy` / role models listed above.
