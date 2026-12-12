@@ -84,7 +84,7 @@ State is where that graphic stands. **Done** is the model the game should keep. 
 | models/wild_pigboar_meshy.glb | Wild boar | https://skfb.ly/p9qVQ | In game. |
 | models/low_poly_wolf.glb | Wolf | https://skfb.ly/698Sv | In game. Vertex colors. Faces the player. |
 | models/low-poly_spider.glb | Moss spider | https://skfb.ly/6YONM | In game. Attacks from the front. |
-| models/bandit.glb | Bandit | | Needs work. Textured and rigged, sword in the right hand, but the body still needs a pass. |
+| models/bandit.glb | Bandit | | In game. Textured and rigged with sword; hostile crimson tint applied in client. Mesh body still coarse, but presentation is playable. |
 | models/ogre.glb | Hill ogre | | Done. Textured and rigged. Attacks with its arms. |
 | models/ogre-caster.glb | Ogre shaman | | Done. Textured and rigged. Casts a bolt. Ogre zones spawn a mix of both. |
 | models/ogre_lowpoly.glb | | https://skfb.ly/n5ifd0a | Not used. Replaced by the two ogres above. |

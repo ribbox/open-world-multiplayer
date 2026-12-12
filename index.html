@@ -1291,6 +1291,8 @@
         Hamstring, Wing Clip, Frost Bolt, and Curse slow. Execute, Kill Shot, and Soul Burn double damage under 35% health. Cleave, Multi-Shot, Whirlwind, Frost Nova, and Hellfire hit nearby foes. Drain Life returns the damage as health. Barrier soaks hits<br>
         The bar is your level and experience. Armor and stats are on the character sheet<br>
         Camps are safe. Creatures walk out, and you cannot attack while you are inside. A city is a much larger camp, with more buildings and people in the streets, and it is safe all the way across. Training dummies stand on the main street, past the inn and away from the castle. They never die. The wounded one is under 35% health, so finishers hit harder. The camp name appears when you enter<br>
+        PvP is off by default. Turn it on in Settings. Both players must enable it, and both must be outside a camp. Party members stay friendly. Turning PvP off mid-fight waits until you leave combat<br>
+        Shops sell potions, rations, and bags. An inn meal restores health and mana for coins. Resetting talents at a trainer also costs coins<br>
         Tracked quests mark the zone, the dungeon portal, or the turn-in on the minimap<br>
         Crafted armor and weapons add stats. Cloth, staves, and wands favor Intellect. Swords, bows, and leather favor Strength<br>
         Setup downloads quests and items, or copies them so you can paste into cell A1<br>
@@ -1456,6 +1458,9 @@
             <label><input type="checkbox" id="setPerf" checked> Performance log</label>
             <button type="button" class="text-btn" id="setPerfSave">Download performance log</button>
             <button type="button" class="text-btn" id="setFullscreen">Full screen</button>
+            <h3>PvP</h3>
+            <p>Off by default. Both players must enable it. Camps stay safe. Party members cannot hurt each other.</p>
+            <label><input type="checkbox" id="setPvp"> Flag for PvP</label>
             <h3>Keys</h3>
             <p>Click a key, then press the new one. Escape cancels. Arrow keys still move.</p>
             <div id="bindList"></div>
@@ -5162,7 +5167,7 @@
                 if (!id) return;
                 const zone = designedZoneAt(best.site.x, best.site.z);
                 const name = (zone && zone.name) || zoneAt(best.site.x, best.site.z).name;
-                showPlace(name);
+                showPlace(name + ' — safe');
             }
 
             function findQuestGiver(def) {
@@ -7888,7 +7893,7 @@
                 const aimed = currentTarget();
                 const selfCast = ability === 'mend' || ability === 'lay-hands';
                 const offensive = !selfCast && ability !== 'barrier';
-                if (!auto && offensive && aimed && aimed.kind === 'npc') autoAttack = true;
+                if (!auto && offensive && aimed && (aimed.kind === 'npc' || aimed.kind === 'player')) autoAttack = true;
                 if (cooling(ability)) {
                     if (!auto) showMessage('Not ready');
                     return;
@@ -7897,8 +7902,13 @@
                     if (!auto) showMessage('They are not hostile');
                     return;
                 }
-                if (!selfCast && (!aimed || aimed.kind !== 'npc')) {
+                if (!selfCast && (!aimed || (aimed.kind !== 'npc' && aimed.kind !== 'player'))) {
                     if (!auto) showMessage('Select a target');
+                    autoAttack = false;
+                    return;
+                }
+                if (!selfCast && aimed && aimed.kind === 'player' && !(character && character.pvp)) {
+                    if (!auto) showMessage('Enable PvP in Settings first');
                     autoAttack = false;
                     return;
                 }
@@ -7947,7 +7957,11 @@
                     return;
                 }
                 const aimed = currentTarget();
-                if (!aimed || aimed.kind !== 'npc') {
+                if (!aimed || (aimed.kind !== 'npc' && aimed.kind !== 'player')) {
+                    autoAttack = false;
+                    return;
+                }
+                if (aimed.kind === 'player' && !(character && character.pvp)) {
                     autoAttack = false;
                     return;
                 }
@@ -9423,7 +9437,8 @@
                     const rank = state.kind === 'dummy' ? 1 : (0.9 + Math.min(12, state.level || 1) * 0.05) * (state.elite ? 1.28 : 1);
                     body.scale.multiplyScalar(rank);
                     plantFeet(body);
-                    if (state.elite && state.kind !== 'dummy') tintHostile(body, '#f1c40f', 0.28);
+                    if (state.kind === 'bandit') tintHostile(body, state.tint || '#c0392b', 0.34);
+                    else if (state.elite && state.kind !== 'dummy') tintHostile(body, '#f1c40f', 0.28);
                     body.updateWorldMatrix(true, true);
                     const bounds = new THREE.Box3().setFromObject(body);
                     group.add(body);
@@ -10808,6 +10823,8 @@
                 rememberCharacter();
                 wearArmor(characterGroup, character.equipment);
                 renderPetBar();
+                const pvpBox = document.getElementById('setPvp');
+                if (pvpBox) pvpBox.checked = !!character.pvp;
             }
 
             function nearestCivilian(range) {
@@ -11108,7 +11125,11 @@
                 parent.appendChild(note);
                 const goods = Array.isArray(craft.shop) && craft.shop.length ? craft.shop : [
                     { id: 'health', name: 'Health potions', amount: 18, qty: 5, cost: 20 },
-                    { id: 'mana', name: 'Mana potions', amount: 14, qty: 5, cost: 20 }
+                    { id: 'mana', name: 'Mana potions', amount: 14, qty: 5, cost: 20 },
+                    { id: 'greater-health', name: 'Greater health potions', amount: 40, qty: 3, cost: 55 },
+                    { id: 'greater-mana', name: 'Greater mana potions', amount: 32, qty: 3, cost: 55 },
+                    { id: 'rations', name: 'Field rations', amount: 10, qty: 8, cost: 28 },
+                    { id: 'linen-sack', name: 'Linen sack', amount: 0, qty: 1, cost: 45, kind: 'bag' }
                 ];
                 const goodsHead = document.createElement('h3');
                 goodsHead.textContent = 'Supplies';
@@ -11118,7 +11139,9 @@
                     const line = document.createElement('div');
                     line.className = 'spell-row';
                     const label = document.createElement('div');
-                    label.textContent = good.name + ' ×' + good.qty + ' — restores ' + good.amount;
+                    label.textContent = good.kind === 'bag' || !good.amount
+                        ? good.name + (good.qty > 1 ? ' ×' + good.qty : '')
+                        : good.name + ' ×' + good.qty + ' — restores ' + good.amount;
                     line.appendChild(label);
                     const button = document.createElement('button');
                     button.type = 'button';
@@ -11406,6 +11429,18 @@
                     const hint = document.createElement('div');
                     hint.textContent = 'Press H anywhere to return to this inn. Stand still until you arrive.';
                     parent.appendChild(hint);
+                    const meal = document.createElement('button');
+                    meal.type = 'button';
+                    meal.className = 'text-btn gold-btn';
+                    meal.style.marginTop = '8px';
+                    const mealCost = (character && character.innMealCost) || 10;
+                    meal.textContent = 'Hot meal (' + formatMoney(mealCost) + ')';
+                    meal.disabled = haveKind('coins') < mealCost;
+                    meal.addEventListener('click', () => sendCharacter('innMeal'));
+                    parent.appendChild(meal);
+                    const mealHint = document.createElement('div');
+                    mealHint.textContent = 'Restores health and mana. A steady coin sink at any inn.';
+                    parent.appendChild(mealHint);
                 } else if (tab === 'stable') renderStable(parent);
                 else if (tab === 'travel') {
                     const note = document.createElement('p');
@@ -11772,10 +11807,11 @@
                 const reset = document.createElement('button');
                 reset.type = 'button';
                 reset.className = 'text-btn';
-                reset.textContent = 'Reset talents';
+                const resetCost = (character && character.talentResetCost) || 52;
+                reset.textContent = 'Reset talents (' + formatMoney(resetCost) + ')';
                 reset.style.marginTop = '10px';
                 reset.addEventListener('click', () => {
-                    if (!confirm('Reset your talents? The points come back. Your starting skill stays.')) return;
+                    if (!confirm('Reset your talents for ' + formatMoney(resetCost) + '? The points come back. Your starting skill stays.')) return;
                     sendCharacter('resetTalents');
                 });
                 body.appendChild(reset);
@@ -12111,7 +12147,20 @@
                 for (const code of Object.keys(held)) delete held[code];
                 arrows.up = arrows.down = arrows.left = arrows.right = false;
                 syncMoveKeys();
+                const pvpBox = document.getElementById('setPvp');
+                if (pvpBox) pvpBox.checked = !!(character && character.pvp);
             };
+            const setPvp = document.getElementById('setPvp');
+            if (setPvp) {
+                setPvp.addEventListener('change', (event) => {
+                    if (!gameSocket || gameSocket.readyState !== WebSocket.OPEN) {
+                        event.target.checked = !!(character && character.pvp);
+                        showMessage('Not connected');
+                        return;
+                    }
+                    gameSocket.send(JSON.stringify({ type: 'pvp', enabled: !!event.target.checked }));
+                });
+            }
             renderBar();
             document.querySelectorAll('#petBar [data-pet]').forEach(button => {
                 button.addEventListener('click', () => commandPet(button.dataset.pet));
@@ -12942,7 +12991,7 @@
                     group.add(body);
                     group.userData.fallback = body;
                 }
-                const label = makeNameSprite(p.name, p.color);
+                const label = makeNameSprite(p.pvp ? (p.name + ' · PvP') : p.name, p.pvp ? '#e74c3c' : p.color);
                 label.visible = true;
                 group.add(label);
                 group.userData.label = label;
@@ -12958,7 +13007,8 @@
                     if (old.material) old.material.dispose();
                     if (old.userData.texture) old.userData.texture.dispose();
                 }
-                const label = makeNameSprite(name, color || entry.data.color);
+                const flagged = !!(entry.data && entry.data.pvp);
+                const label = makeNameSprite(flagged ? (name + ' · PvP') : name, flagged ? '#e74c3c' : (color || entry.data.color));
                 label.visible = true;
                 entry.mesh.add(label);
                 entry.mesh.userData.label = label;
@@ -13830,9 +13880,11 @@
                         ensureRemote(data);
                     } else if (data.type === 'update' && data.id !== myId) {
                         const entry = ensureRemote(data);
+                        const wasPvp = !!(entry.data && entry.data.pvp);
                         entry.mesh.position.set(data.x, data.y, data.z);
                         entry.mesh.rotation.y = data.rotY;
                         entry.data = data;
+                        if (wasPvp !== !!data.pvp) setRemoteLabel(entry, data.name, data.color || entry.data.color);
                     } else if (data.type === 'rename' && data.id !== myId) {
                         const entry = remotePlayers.get(data.id);
                         if (entry) {
@@ -13984,7 +14036,8 @@
                         if (data.attackerId) {
                             selectNpc(data.attackerId);
                             const foe = worldNpcs.get(data.attackerId);
-                            if (foe && !foe.dummy && !foe.dying && !ghost) {
+                            const rival = remotePlayers.get(data.attackerId);
+                            if (!ghost && ((foe && !foe.dummy && !foe.dying) || (rival && character && character.pvp))) {
                                 autoAttack = true;
                                 const basic = basicAttackId();
                                 if (basic) tryAttack(basic, true);
@@ -14145,7 +14198,14 @@
                         if (!data.ok) {
                             if (data.mana != null || data.hp != null) applyStats(data);
                             if (data.reason === 'Not ready' && data.cd) armCooldown(data.ability, data.cd, data.cdMax);
-                            const stopAuto = data.reason === 'This camp is safe' || data.reason === 'You are a ghost' || data.reason === 'No target' || data.reason === 'Cannot attack a player';
+                            const stopAuto = data.reason === 'This camp is safe'
+                                || data.reason === 'You are a ghost'
+                                || data.reason === 'No target'
+                                || data.reason === 'Cannot attack a player'
+                                || data.reason === 'Enable PvP in Settings first'
+                                || data.reason === 'They have not enabled PvP'
+                                || data.reason === 'Cannot attack a party member'
+                                || data.reason === 'Cannot attack a ghost';
                             if (lastAttackAuto && stopAuto) autoAttack = false;
                             if (lastAttackAuto) {
                                 const now = Date.now();
@@ -14280,6 +14340,13 @@
                         sfx(data.ok === false ? 'deny' : (data.quiet ? null : 'click'));
                         if (data.quiet && data.ok !== false) { /* arranged the bag */ }
                         else showMessage(data.ok === false ? (data.reason || 'Cannot do that') : (data.note || 'Character updated'));
+                    } else if (data.type === 'pvp') {
+                        if (data.character) applyCharacter(data.character);
+                        else if (character) character.pvp = !!data.pvp;
+                        const pvpBox = document.getElementById('setPvp');
+                        if (pvpBox) pvpBox.checked = !!(character && character.pvp);
+                        showMessage(data.ok === false ? (data.reason || 'Cannot change PvP') : (data.note || (data.pvp ? 'PvP on' : 'PvP off')));
+                        sfx(data.ok === false ? 'deny' : 'click');
                     } else if (data.type === 'reset') {
                         if (mounted) setMounted(false);
                         if (data.inventory) applyInventory(data.inventory);
