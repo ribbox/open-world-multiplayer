@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Supervisor</title>
+    <style>
+        :root {
+            --bg: #12151c;
+            --panel: #1a2030;
+            --ink: #e8e4da;
+            --muted: #9aa3b5;
+            --line: #2c3548;
+            --accent: #d4a84b;
+            --ok: #3d9a6a;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            font-family: "Segoe UI", "Trebuchet MS", sans-serif;
+            background: radial-gradient(1200px 600px at 10% -10%, #1d2740 0%, var(--bg) 55%);
+            color: var(--ink);
+            min-height: 100vh;
+        }
+        header {
+            display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+            padding: 14px 18px; background: rgba(18, 22, 32, 0.92);
+            border-bottom: 1px solid var(--line);
+        }
+        header strong { font-size: 18px; letter-spacing: 0.02em; }
+        header a { color: #9ec5ff; text-decoration: none; }
+        #note { color: var(--accent); min-height: 1.2em; }
+        #login, #app { padding: 18px; max-width: 1180px; margin: 0 auto; }
+        #app { display: none; }
+        #app.open { display: block; }
+        .grid {
+            display: grid;
+            grid-template-columns: 280px 1fr 300px;
+            gap: 14px;
+        }
+        @media (max-width: 960px) {
+            .grid { grid-template-columns: 1fr; }
+        }
+        .card {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 12px 14px;
+        }
+        h2 { margin: 0 0 10px; font-size: 15px; color: var(--accent); }
+        h3 { margin: 12px 0 6px; font-size: 13px; color: var(--muted); font-weight: 600; }
+        p, label { color: var(--muted); font-size: 13px; }
+        button, input, select {
+            font: inherit; border-radius: 5px; border: 1px solid #556;
+            background: #0e1218; color: var(--ink); padding: 6px 10px;
+        }
+        button { background: #2c3548; cursor: pointer; }
+        button:hover { border-color: var(--accent); }
+        button.on { background: var(--accent); color: #241c04; border-color: var(--accent); }
+        button.ok { background: var(--ok); border-color: #2f7a54; }
+        .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
+        .list { display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow: auto; }
+        .item {
+            text-align: left; width: 100%;
+            background: #141925; border: 1px solid transparent;
+        }
+        .item.on { border-color: var(--accent); background: #222a3c; }
+        .item small { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; }
+        .zone-block { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
+        .zone-block:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
+        #loginError { color: #e88; }
+        .meta { font-size: 12px; color: var(--muted); }
+    </style>
+</head>
+<body>
+    <header>
+        <strong>Supervisor</strong>
+        <a href="/">Game</a>
+        <a href="/setup">World setup</a>
+        <span id="note"></span>
+    </header>
+    <form id="login" autocomplete="on">
+        <h2>Admin login</h2>
+        <p>Same password as world setup. Use this page to hop a live character between zones while you test.</p>
+        <input name="username" autocomplete="username" value="admin" hidden>
+        <div class="row">
+            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Password">
+            <button type="submit">Enter</button>
+        </div>
+        <p id="loginError"></p>
+    </form>
+    <div id="app">
+        <div class="grid">
+            <section class="card">
+                <h2>Online players</h2>
+                <p class="meta">Pick who to move. Refresh keeps the list current.</p>
+                <div class="row">
+                    <button type="button" id="refresh">Refresh</button>
+                </div>
+                <div id="players" class="list"></div>
+            </section>
+            <section class="card">
+                <h2>Zones</h2>
+                <div class="row">
+                    <label for="mapSelect">Map</label>
+                    <select id="mapSelect"></select>
+                </div>
+                <div id="zones"></div>
+            </section>
+            <section class="card">
+                <h2>Tools</h2>
+                <p id="selected" class="meta">No player selected.</p>
+                <div class="row">
+                    <button type="button" id="grantMode">Toggle map teleport</button>
+                    <button type="button" id="heal" class="ok">Heal / unghost</button>
+                </div>
+                <div class="row">
+                    <label for="level">Level</label>
+                    <input id="level" type="number" min="1" max="60" value="10" style="width:72px">
+                    <button type="button" id="setLevel">Set level</button>
+                </div>
+                <h3>Dungeons</h3>
+                <div id="dungeons" class="list"></div>
+                <p class="meta">Goto puts them at the portal (outside). Map teleport in-game still needs the toggle.</p>
+            </section>
+        </div>
+    </div>
+    <script type="module">
+        const login = document.getElementById('login');
+        const app = document.getElementById('app');
+        const note = document.getElementById('note');
+        const loginError = document.getElementById('loginError');
+        const playersEl = document.getElementById('players');
+        const zonesEl = document.getElementById('zones');
+        const dungeonsEl = document.getElementById('dungeons');
+        const mapSelect = document.getElementById('mapSelect');
+        const selectedEl = document.getElementById('selected');
+        let token = sessionStorage.getItem('ow-supervise-token') || '';
+        let state = { online: [], maps: [] };
+        let playerId = '';
+        let mapId = '';
+
+        function say(text) {
+            note.textContent = text || '';
+        }
+
+        async function api(path, body) {
+            const res = await fetch(path, {
+                method: body ? 'POST' : 'GET',
+                headers: {
+                    Authorization: 'Bearer ' + token,
+                    ...(body ? { 'Content-Type': 'application/json' } : {})
+                },
+                body: body ? JSON.stringify(body) : undefined
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+            return data;
+        }
+
+        function currentPlayer() {
+            return state.online.find(row => row.id === playerId) || null;
+        }
+
+        function currentMap() {
+            return state.maps.find(row => (row.id || '') === (mapId || '')) || state.maps[0] || null;
+        }
+
+        function renderPlayers() {
+            playersEl.innerHTML = '';
+            if (!state.online.length) {
+                playersEl.innerHTML = '<p class="meta">Nobody is online. Enter the game in another tab first.</p>';
+                return;
+            }
+            for (const row of state.online) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'item' + (row.id === playerId ? ' on' : '');
+                btn.innerHTML = '<span>' + escapeHtml(row.name) + (row.supervise ? ' · supervise' : '') + '</span>'
+                    + '<small>Lv ' + row.level + ' ' + escapeHtml(row.class || '') + ' · '
+                    + escapeHtml(row.zone || row.mapId || 'world')
+                    + (row.dungeonId ? ' · dungeon' : '')
+                    + (row.ghost ? ' · ghost' : '')
+                    + '</small>';
+                btn.onclick = () => {
+                    playerId = row.id;
+                    document.getElementById('level').value = row.level || 1;
+                    renderPlayers();
+                    renderSelected();
+                };
+                playersEl.appendChild(btn);
+            }
+        }
+
+        function renderMaps() {
+            mapSelect.innerHTML = '';
+            for (const map of state.maps) {
+                const opt = document.createElement('option');
+                opt.value = map.id || '';
+                opt.textContent = map.name + (map.minLevel > 1 ? ' (L' + map.minLevel + '+)' : '');
+                mapSelect.appendChild(opt);
+            }
+            if (!state.maps.some(row => (row.id || '') === (mapId || ''))) {
+                mapId = state.maps[0] ? (state.maps[0].id || '') : '';
+            }
+            mapSelect.value = mapId || '';
+            renderZones();
+        }
+
+        function renderZones() {
+            const map = currentMap();
+            zonesEl.innerHTML = '';
+            dungeonsEl.innerHTML = '';
+            if (!map) {
+                zonesEl.innerHTML = '<p class="meta">No maps loaded.</p>';
+                return;
+            }
+            for (const zone of map.zones || []) {
+                const block = document.createElement('div');
+                block.className = 'zone-block';
+                const title = document.createElement('button');
+                title.type = 'button';
+                title.className = 'item';
+                title.innerHTML = '<span>' + escapeHtml(zone.name) + '</span><small>Zone center · '
+                    + Math.round(zone.x) + ', ' + Math.round(zone.z) + '</small>';
+                title.onclick = () => gotoSpot(zone.x, zone.z, map.id);
+                block.appendChild(title);
+                for (const camp of zone.camps || []) {
+                    const campBtn = document.createElement('button');
+                    campBtn.type = 'button';
+                    campBtn.className = 'item';
+                    campBtn.style.marginLeft = '10px';
+                    campBtn.innerHTML = '<span>' + escapeHtml(camp.name) + '</span><small>'
+                        + escapeHtml(camp.kind || 'camp') + ' · '
+                        + Math.round(camp.x) + ', ' + Math.round(camp.z) + '</small>';
+                    campBtn.onclick = () => gotoSpot(camp.x, camp.z, map.id);
+                    block.appendChild(campBtn);
+                }
+                zonesEl.appendChild(block);
+            }
+            for (const dungeon of map.dungeons || []) {
+                if (dungeon.x == null || dungeon.z == null) continue;
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'item';
+                btn.innerHTML = '<span>' + escapeHtml(dungeon.name) + '</span><small>Portal · '
+                    + Math.round(dungeon.x) + ', ' + Math.round(dungeon.z) + '</small>';
+                btn.onclick = () => gotoSpot(dungeon.x, dungeon.z, map.id);
+                dungeonsEl.appendChild(btn);
+            }
+            if (!dungeonsEl.children.length) dungeonsEl.innerHTML = '<p class="meta">No dungeon portals on this map.</p>';
+        }
+
+        function renderSelected() {
+            const row = currentPlayer();
+            selectedEl.textContent = row
+                ? (row.name + ' · Lv ' + row.level + ' at ' + Math.round(row.x) + ', ' + Math.round(row.z)
+                    + (row.supervise ? ' · map teleport on' : ''))
+                : 'No player selected.';
+            document.getElementById('grantMode').classList.toggle('on', !!(row && row.supervise));
+        }
+
+        function escapeHtml(text) {
+            return String(text || '').replace(/[&<>"']/g, ch => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[ch]));
+        }
+
+        async function refresh() {
+            state = await api('/api/supervise/state');
+            if (playerId && !state.online.some(row => row.id === playerId)) playerId = '';
+            renderPlayers();
+            renderMaps();
+            renderSelected();
+            say('Updated ' + new Date(state.now).toLocaleTimeString());
+        }
+
+        async function gotoSpot(x, z, destMap) {
+            if (!playerId) {
+                say('Select an online player first');
+                return;
+            }
+            const data = await api('/api/supervise/goto', { playerId, x, z, mapId: destMap });
+            say('Moved ' + data.player.name + ' to ' + Math.round(data.player.x) + ', ' + Math.round(data.player.z));
+            await refresh();
+        }
+
+        login.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            loginError.textContent = '';
+            try {
+                const res = await fetch('/api/setup/login', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ password: document.getElementById('password').value })
+                });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.error || 'Login failed');
+                token = data.token;
+                sessionStorage.setItem('ow-supervise-token', token);
+                login.style.display = 'none';
+                app.classList.add('open');
+                await refresh();
+            } catch (err) {
+                loginError.textContent = err.message || 'Login failed';
+            }
+        });
+
+        mapSelect.addEventListener('change', () => {
+            mapId = mapSelect.value;
+            renderZones();
+        });
+        document.getElementById('refresh').onclick = () => refresh().catch(err => say(err.message));
+        document.getElementById('grantMode').onclick = async () => {
+            if (!playerId) return say('Select an online player first');
+            const row = currentPlayer();
+            try {
+                const data = await api('/api/supervise/mode', { playerId, on: !(row && row.supervise) });
+                say(data.supervise ? 'Map teleport enabled for ' + data.name : 'Map teleport disabled for ' + data.name);
+                await refresh();
+            } catch (err) { say(err.message); }
+        };
+        document.getElementById('heal').onclick = async () => {
+            if (!playerId) return say('Select an online player first');
+            try {
+                await api('/api/supervise/heal', { playerId });
+                say('Restored');
+                await refresh();
+            } catch (err) { say(err.message); }
+        };
+        document.getElementById('setLevel').onclick = async () => {
+            if (!playerId) return say('Select an online player first');
+            try {
+                const level = Number(document.getElementById('level').value);
+                const data = await api('/api/supervise/level', { playerId, level });
+                say('Level set to ' + data.level);
+                await refresh();
+            } catch (err) { say(err.message); }
+        };
+
+        if (token) {
+            api('/api/supervise/state').then(data => {
+                state = data;
+                login.style.display = 'none';
+                app.classList.add('open');
+                renderPlayers();
+                renderMaps();
+                renderSelected();
+                say('Session restored');
+            }).catch(() => {
+                token = '';
+                sessionStorage.removeItem('ow-supervise-token');
+            });
+        }
+
+        setInterval(() => {
+            if (!app.classList.contains('open')) return;
+            refresh().catch(() => {});
+        }, 5000);
+    </script>
+</body>
+</html>
